@@ -628,3 +628,73 @@ body.in-run { overscroll-behavior-y: none; }
     .wordmark { font-size: 30px; } .mode { padding: 7px 10px; } .mode-best { grid-row: 1; }
   }
 }
+
+/* ---------- motivation: progress, goals, community, bell ---------- */
+.menu-banner { width: 100%; box-sizing: border-box; padding: 8px 12px; border-radius: 12px; font-size: 13px; font-weight: 600; text-align: left;
+  background: rgba(255, 122, 89, .12); border: 1px solid rgba(255, 122, 89, .45); color: var(--text); display: flex; align-items: center; gap: 8px; }
+.menu-banner.done { background: rgba(122, 240, 207, .1); border-color: rgba(122, 240, 207, .45); }
+.menu-banner small { color: var(--muted); font-weight: 500; margin-left: auto; white-space: nowrap; }
+.progress-list { list-style: none; margin: 0; padding: 0; width: 100%; display: grid; gap: 5px; }
+.progress-list:empty { display: none; }
+.progress-list li { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 10px; background: var(--surface-2); font-size: 13px; text-align: left; }
+.progress-list li .pi { flex: none; width: 22px; text-align: center; }
+.progress-list li b { font-weight: 700; }
+.progress-list li.gold { background: rgba(255, 201, 74, .13); color: var(--gold); }
+.progress-list li.mint { background: rgba(122, 240, 207, .1); }
+.progress-list .up { color: var(--mint); font-weight: 700; }
+.remind-ask { width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; border: 1px dashed rgba(198, 162, 255, .5); font-size: 13px; text-align: left; }
+.remind-ask span { flex: 1; }
+@container (max-width: 420px) { .progress-list li { font-size: 12px; padding: 6px 8px; } }
+
+.pg-hero { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: center; padding: 12px; border-radius: 14px; background: var(--surface-2); }
+.pg-hero > div { display: grid; }
+.pg-hero b { font-family: var(--font-display); font-weight: 700; font-size: 34px; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.pg-hero small { font-size: 12px; color: var(--muted); }
+.pg-hero small.up { color: var(--mint); font-weight: 700; }
+.pg-spark { width: 100%; height: 48px; overflow: visible; }
+.pg-chart { display: grid; grid-template-columns: repeat(14, 1fr); align-items: end; gap: 4px; height: 110px; padding: 6px 2px 0; }
+.pg-chart .bar { position: relative; display: grid; align-items: end; height: 100%; }
+.pg-chart .bar i { display: block; border-radius: 4px 4px 2px 2px; background: linear-gradient(180deg, var(--coral), var(--rose)); min-height: 2px; }
+.pg-chart .bar.empty i { background: var(--line); }
+.pg-chart .bar.today i { background: linear-gradient(180deg, var(--gold), var(--coral)); }
+.pg-chart .bar span { position: absolute; bottom: calc(100% + 2px); left: 50%; transform: translateX(-50%); font-size: 9.5px; color: var(--muted); white-space: nowrap; }
+.pg-axis { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); margin-top: -6px; }
+.pg-badges { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.pg-badges .bd { display: grid; justify-items: center; gap: 2px; padding: 9px 2px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
+.pg-badges .bd b { font-family: var(--font-display); font-size: 16px; }
+.pg-badges .bd small { font-size: 10px; color: var(--muted); }
+.pg-badges .bd.got { border-color: rgba(255, 201, 74, .6); background: rgba(255, 201, 74, .1); }
+.pg-badges .bd.got b { color: var(--gold); }
+.pg-records { margin: 0; display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.pg-records div { padding: 9px 11px; border-radius: 12px; background: var(--surface-2); }
+.pg-records dt { font-size: 11px; color: var(--muted); font-weight: 600; }
+.pg-records dd { margin: 2px 0 0; font-family: var(--font-display); font-weight: 600; font-size: 18px; font-variant-numeric: tabular-nums; }
+
+.community { display: grid; gap: 6px; padding: 12px; border-radius: 14px; background: linear-gradient(135deg, rgba(122, 240, 207, .1), rgba(108, 184, 255, .08)); border: 1px solid rgba(122, 240, 207, .3); }
+.cm-top { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.cm-top span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.cm-bar { height: 10px; border-radius: 99px; background: var(--night); overflow: hidden; }
+.cm-bar i { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--mint), var(--sky)); transition: width .8s; }
+.community small { font-size: 12px; color: var(--muted); }
+
+.pref-rows { display: grid; gap: 6px; }
+.pref { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.pref input { width: 18px; height: 18px; accent-color: var(--coral); }
+
+.bell-panel { position: fixed; z-index: 40; width: 320px; max-height: min(70vh, 520px); display: flex; flex-direction: column; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 20px 40px -12px rgba(0, 0, 0, .6); overflow: hidden; }
+.bell-panel[hidden] { display: none; }
+.bp-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 10px 10px 14px; border-bottom: 1px solid var(--line); }
+.bp-head .nb-x { position: static; }
+.bp-list { list-style: none; margin: 0; padding: 6px; overflow: auto; display: grid; gap: 2px; }
+.bp-list li button { width: 100%; display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 9px 8px; border: 0; border-radius: 10px; background: transparent; text-align: left; }
+.bp-list li button:hover { background: var(--surface-2); }
+.bp-list li.new button { background: rgba(255, 122, 89, .08); }
+.bp-list .bi { font-size: 17px; text-align: center; }
+.bp-list .bt { display: grid; gap: 2px; min-width: 0; }
+.bp-list .bt b { font-size: 13.5px; font-weight: 600; }
+.bp-list .bt span { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.bp-list time { font-size: 11px; color: var(--muted); }
+.bp-list .empty { padding: 18px 10px; text-align: center; font-size: 13px; color: var(--muted); }
+.bp-foot { margin: 0; padding: 8px 14px 12px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
+.bp-foot:empty { display: none; }
+@media (max-width: 560px) { .bell-panel { left: 16px !important; right: 16px !important; width: auto; } }

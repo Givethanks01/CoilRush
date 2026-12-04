@@ -116,6 +116,42 @@ Players can challenge each other to a race to **500, 1,000, 2,000 or 3,000 point
 - **Limits:** results feed the Live feed ("Bob beat Ann to 1,000 in 31.5s") and a **Challenge wins** count on profiles. Each player can have up to 5 open challenges, and unaccepted invites expire after 48 hours.
 - **Fair play:** scores and times are checked by the server, so impossible results are rejected.
 
+## Progress, goals and coming back (v0.10)
+
+The aim: after a session, players should feel they **got better and contributed to something**, not that they wasted time.
+
+**After every run, a "Your progress" list:**
+- 🎉 milestones reached for the first time (100 / 200 / 500 / 700 / 1,000 points), with a pop-up the moment it happens
+- 🏆 personal bests: best score, longest snake, best combo, longest run, fastest to 500, fastest to 1,000
+- 📈 **Skill rating**: the average of your best 5 of your last 20 Endless/Daily runs, so it rises as you improve and never drops from one bad run
+- ⬆️ how far above your recent average this run was
+- 🌍 "Better than 72% of today's runs" (from a per-day score histogram on the server)
+- 🤝 "+48 berries to this week's community goal"
+- 🎯 **Daily goal** (3 runs). When it's done: "Daily goal done! Come back tomorrow to keep your 🔥 streak." That gives sessions a satisfying end point.
+- 🔔 a "Remind me before my streak ends?" prompt, at the moment it's most useful
+
+**Progress tab:** skill rating with a 14-day trend line, best score per day for 14 days, milestone badges with dates, personal records, and lifetime runs, time played and berries.
+
+**Community goal:** every berry anyone eats this week counts toward a shared target (default 25,000; set `COMMUNITY_GOAL` to change it). It shows in the Live tab and after each run, including the player's own share.
+
+**Notifications without permission:** browsers don't let any website show phone or desktop notifications until the player allows it, so everything also appears inside the game:
+- 🔔 **Notification bell** (signed-in players): challenges, streak reminders and other players' milestones. Milestones of 500+ get their own line; 100–200 are grouped into one line.
+- 🔥 **Menu banner**: "Play one run today to keep your 5-day streak", or the daily-goal progress.
+- 🎉 **Live pop-ups** when other players cross milestones (at most one every 30 seconds).
+- **Unread count** in the tab title, and on the app icon where the device supports it.
+
+**Push notifications (for players who allow them),** sent by the hourly scheduled function `netlify/functions/reminders.mjs` in each player's **own timezone**:
+
+| When | Message |
+|---|---|
+| 7pm, if they played yesterday but not today | "🔥 Don't lose your 5-day streak! One quick run today keeps it alive." |
+| 6pm, after 3+ days away (at most weekly) | "Your snake misses you 🐍" |
+| Hourly digest of first-time milestones (100 / 200 / 500 / 700 / 1,000) | "Slimzy169 just crossed 1,000 points! Also: Eniola · 500. Can you beat them?" |
+
+The digest goes out at most once an hour and 4 times a day, only between 9am and 10pm, and never to someone who played in the last 30 minutes. Each milestone is announced only the first time a player reaches it. Players can turn streak reminders and milestone alerts on or off in **Options → Notifications**.
+
+Netlify runs scheduled functions only on published production deploys. You can see each run under **Logs → Functions → reminders**: it logs `[hourly] {...}` with how many reminders it sent.
+
 ## Notifications
 
 Players get **push notifications** on their phone or computer, even when the game is closed:
@@ -196,6 +232,7 @@ coil-rush/
   netlify.toml                 Publish dir, functions dir, security headers
   package.json                 Dependencies: @netlify/blobs, web-push
   netlify/functions/api.mjs    The whole backend, served at /api/*
+  netlify/functions/reminders.mjs  Hourly scheduled job: streak reminders, comeback nudges, milestone digest
   public/
     index.html, styles.css
     sw.js            Service worker: shows push notifications, opens the game when one is tapped
@@ -227,6 +264,10 @@ coil-rush/
 | `POST /api/presence` `{cid, status}` | – | Heartbeat; returns `{online, playing}` |
 | `GET /api/config` | – | Whether Plus is on, plus the payment link and price |
 | `GET /api/claim?c=` | – | Whether a guest purchase has been paid |
+| `POST /api/activity` `{berries, seconds, tz}` | optional | Logs a finished run: streak (on the player's local day) and the community goal |
+| `GET /api/community` | – | This week's community goal |
+| `GET /api/notes`, `POST /api/notes/seen` | ✓ | In-game notifications (the bell) and marking them read |
+| `POST /api/prefs` `{streakReminders, milestoneAlerts}` | ✓ | Reminder preferences |
 | `GET /api/chat/inbox` | ✓ | Your conversations and unread counts |
 | `GET /api/chat/thread?with=<name>&since=<ms>` | ✓ | Messages (new ones since a time), marks them read, and the other player's "seen" time |
 | `POST /api/chat/send` `{to, text}` | ✓ | Sends a message |
@@ -279,6 +320,10 @@ coil-rush/
 
 ## Changelog
 
+- **v0.10**: Motivation and return:
+  - After-run "Your progress" list (records, skill rating, percentile, milestones, community share, daily goal)
+  - Progress tab, weekly community goal, in-game notification bell, streak banner, app badge
+  - Hourly scheduled streak reminders, comeback nudges and milestone digests in each player's timezone, with player preferences
 - **v0.9**: Android support:
   - The Back button closes panels and pauses runs instead of exiting
   - The keyboard no longer covers chat

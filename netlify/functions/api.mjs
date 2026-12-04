@@ -194,12 +194,13 @@ async function submitScore(req) {
   if (mode !== 'levels' && score > 80 + seconds * 400) return fail(422, 'That score could not be verified.');
 
   const plus = await hasPlus(s.id, s.name);
-  let tooFast = false;
+  let tooFast = false, newMilestones = [];
   const doc = await mutate('scores', s.id, d => {
     if (now - (d.lastAt || 0) < 2500) { tooFast = true; return undefined; }
     tooFast = false;
     if (mode === 'levels') { d.stars = Math.max(d.stars || 0, int(b.stars, 45)); d.cleared = Math.max(d.cleared || 0, int(b.cleared, 15)); }
     else if (mode === 'endless') d.endless = Math.max(d.endless || 0, score);
+    if (mode !== 'levels') { newMilestones = MILESTONES.filter(m => (d.peak || 0) < m && score >= m); d.peak = Math.max(d.peak || 0, score); }
     else { if (d.dailyDay !== day) { d.dailyDay = day; d.daily = 0; } d.daily = Math.max(d.daily || 0, score); }
     d.runs = (d.runs || 0) + 1; d.lastAt = now; d.rank = rank; d.skin = skin; d.name = s.name; d.plus = plus;
     return d;
@@ -218,8 +219,24 @@ async function submitScore(req) {
     place = await upsertBoard(key, { id: s.id, name: s.name, score: best, rank, skin, plus, at: now }, (n, o) => n.score > o.score);
     if (score > 0) await pushFeed({ id: s.id, name: s.name, mode, score, at: now });
   }
+  // First time this player ever crossed a milestone: announce the highest one.
+  let milestone = null;
+  if (newMilestones.length) {
+    milestone = Math.max(...newMilestones);
+    const ev = { id: s.id, name: s.name, value: milestone, at: now };
+    await mutate('meta', 'milestones', list => [ev, ...list].slice(0, 60), []);
+    await pushFeed({ ...ev, mode: 'milestone' });
+  }
+  // "Better than X% of today's runs": a per-day histogram in 50-point bins.
+  let percentile = null, runsToday = 0;
+  if (mode !== 'levels') {
+    const bin = Math.min(100, Math.floor(score / 50));
+    const h = await mutate('meta', 'hist-' + day, d => { const bins = d.bins || new Array(101).fill(0); bins[bin]++; return { bins, total: (d.total || 0) + 1 }; }, {});
+    runsToday = h.total;
+    if (h.total > 1) { let lower = 0; for (let i = 0; i < bin; i++) lower += h.bins[i]; percentile = Math.round(((lower + (h.bins[bin] - 1) / 2) / (h.total - 1)) * 100); }
+  }
   await Promise.all([bump('stats', { runs: 1 }), bump('day-' + day, { runs: 1 })]);
-  return json({ ok: true, best, place });
+  return json({ ok: true, best, place, milestone, percentile, runsToday });
 }
 
 async function leaderboard(url) {
@@ -235,7 +252,7 @@ async function feed() {
   const [events, stats, todayStats] = await Promise.all([
     meta.get('feed', { type: 'json' }), meta.get('stats', { type: 'json' }), meta.get('day-' + today(), { type: 'json' }),
   ]);
-  return json({ events: events || [], champions: await champions(), stats: { players: stats?.players || 0, runs: stats?.runs || 0, runsToday: todayStats?.runs || 0 } });
+  return json({ events: events || [], champions: await champions(), community: await community(), stats: { players: stats?.players || 0, runs: stats?.runs || 0, runsToday: todayStats?.runs || 0 } });
 }
 
 async function player(url) {
@@ -355,6 +372,119 @@ async function claim(req) {
   return json({ ok: false, plus: await hasPlus(s.id, s.name) });
 }
 
+// ---------- motivation: streaks, community goal, in-game notifications ----------
+const MILESTONES = [100, 200, 500, 700, 1000];
+const COMMUNITY_GOAL = Number(process.env.COMMUNITY_GOAL) || 25000;
+const localDay = (now, tz) => new Date(now - tz * 60e3).toISOString().slice(0, 10);   // tz = getTimezoneOffset() minutes
+function weekKey(now = Date.now()) {
+  const d = new Date(now), back = (d.getUTCDay() + 6) % 7;
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - back)).toISOString().slice(0, 10);
+}
+async function community(mine = null) {
+  const wk = weekKey(), w = (await store('meta').get('week-' + wk, { type: 'json' })) || {};
+  return { week: wk, total: w.berries || 0, goal: COMMUNITY_GOAL, players: w.players || 0, ...(mine != null ? { mine } : {}) };
+}
+
+// Called after every run (any mode). Signed-in players also get their streak counted on their own local day.
+async function activity(req) {
+  const s = await session(req);
+  const b = await body(req, 1000);
+  const seconds = Math.max(0, Math.min(Number(b.seconds) || 0, 86400));
+  const berries = int(b.berries, Math.min(400, Math.floor(seconds * 8) + 5));
+  const tz = Number.isFinite(b.tz) ? Math.max(-840, Math.min(840, Math.round(b.tz))) : 0;
+  const now = Date.now(), wk = weekKey(now);
+  let rec = null;
+  if (s) {
+    const day = localDay(now, tz), yesterday = localDay(now - 864e5, tz);
+    rec = await mutate('remind', 'u/' + s.id, r => {
+      const streak = r.lastDay === day ? r.streak || 1 : r.lastDay === yesterday ? (r.streak || 0) + 1 : 1;
+      const mineWeek = r.week === wk ? (r.weekBerries || 0) : 0;
+      return { ...r, name: s.name, tz, lastDay: day, streak, lastActiveAt: now, week: wk, weekBerries: mineWeek + berries, newWeekPlayer: r.week !== wk };
+    }, {});
+  }
+  if (berries > 0) await mutate('meta', 'week-' + wk, w => ({ berries: (w.berries || 0) + berries, players: (w.players || 0) + (rec && rec.newWeekPlayer ? 1 : 0) }), {});
+  return json({ streak: rec ? rec.streak : null, community: await community(rec ? rec.weekBerries : null) });
+}
+
+async function addNote(userId, n) {
+  const note = { id: randomBytes(5).toString('base64url'), title: String(n.title || '').slice(0, 120), body: String(n.body || '').slice(0, 240), url: n.url || '/', kind: n.kind || 'info', at: Date.now() };
+  await mutate('notes', 'u/' + userId, d => ({ seenAt: d.seenAt || 0, list: [note, ...(d.list || [])].slice(0, 40) }), {});
+}
+async function getNotes(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in first.');
+  const [d, ms, r] = await Promise.all([store('notes').get('u/' + s.id, { type: 'json' }), store('meta').get('milestones', { type: 'json' }), store('remind').get('u/' + s.id, { type: 'json' })]);
+  // Big milestones (500+) get their own line; 100s and 200s are grouped so the bell never floods.
+  const today24 = (ms || []).filter(e => e.id !== s.id && Date.now() - e.at < 24 * 3600e3);
+  const recent = today24.filter(e => e.value >= 500).slice(0, 12)
+    .map(e => ({ id: 'm' + e.at + e.id.slice(0, 4), kind: 'milestone', title: `${e.name} crossed ${fmt(e.value)} points`, body: 'A new personal milestone. Can you get there too?', url: '/', at: e.at, who: e.name }));
+  const small = [...new Map(today24.filter(e => e.value < 500).map(e => [e.id, e])).values()];
+  if (small.length) recent.push({ id: 'msmall' + small[0].at, kind: 'milestone', at: small[0].at,
+    title: small.length === 1 ? `${small[0].name} reached ${fmt(small[0].value)} points` : `${small.length} players reached 100–200 points today`,
+    body: small.length === 1 ? 'Their first milestone. Say hi or challenge them!' : small.slice(0, 4).map(e => e.name).join(', ') + (small.length > 4 ? ` and ${small.length - 4} more` : '') + '. Welcome them in!', url: '/#challenges' });
+  const list = [...((d && d.list) || []), ...recent].sort((a, b) => b.at - a.at).slice(0, 40);
+  const seenAt = (d && d.seenAt) || 0;
+  return json({ notes: list, seenAt, unread: list.filter(n => n.at > seenAt).length,
+    prefs: { streakReminders: !(r && r.streakReminders === false), milestoneAlerts: !(r && r.milestoneAlerts === false) }, streak: r ? r.streak || 0 : 0 });
+}
+async function notesSeen(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in first.');
+  await mutate('notes', 'u/' + s.id, d => ({ ...d, list: d.list || [], seenAt: Date.now() }), {});
+  return json({ ok: true });
+}
+async function setPrefs(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in first.');
+  const b = await body(req, 500), patch = {};
+  if (typeof b.streakReminders === 'boolean') patch.streakReminders = b.streakReminders;
+  if (typeof b.milestoneAlerts === 'boolean') patch.milestoneAlerts = b.milestoneAlerts;
+  await mutate('remind', 'u/' + s.id, r => ({ ...r, ...patch }), {});
+  return json({ ok: true, ...patch });
+}
+
+// Runs every hour (netlify/functions/reminders.mjs). Times are each player's own local time.
+//  - 19:00: "Don't lose your N-day streak" if they played yesterday but not yet today.
+//  - 18:00: a gentle "we miss you" after 3+ days away (at most once a week).
+//  - Milestone digest: who crossed 100/200/500/700/1,000 in the last hour, at most once an hour and
+//    4 times a day, between 09:00 and 22:00, never to someone who played in the last 30 minutes.
+export async function runHourly(now = Date.now()) {
+  const remind = store('remind');
+  const { blobs } = await remind.list({ prefix: 'u/' });
+  const recentMs = ((await store('meta').get('milestones', { type: 'json' })) || []).filter(e => now - e.at < 65 * 60e3);
+  const counts = { users: blobs.length, streak: 0, comeback: 0, digest: 0 };
+  for (const { key } of blobs) {
+    const id = key.slice(2);
+    const r = await remind.get(key, { type: 'json' });
+    if (!r) continue;
+    const tz = r.tz || 0, hour = new Date(now - tz * 60e3).getUTCHours(), day = localDay(now, tz), yesterday = localDay(now - 864e5, tz);
+    const patch = {};
+    if (r.streakReminders !== false && (r.streak || 0) >= 1 && r.lastDay === yesterday && hour === 19 && r.remindDay !== day) {
+      const n = r.streak;
+      await notify(id, { title: `🔥 Don't lose your ${n}-day streak!`, body: 'One quick run today keeps it alive. It takes less than a minute.', url: '/', tag: 'streak' }, { kind: 'streak' });
+      patch.remindDay = day; counts.streak++;
+    } else if (r.streakReminders !== false && r.lastActiveAt && now - r.lastActiveAt > 3 * 864e5 && hour === 18 && now - (r.comebackAt || 0) > 7 * 864e5) {
+      await notify(id, { title: 'Your snake misses you 🐍', body: 'New players are climbing the leaderboard. Jump back in for one run and start a fresh streak.', url: '/', tag: 'comeback' }, { kind: 'comeback' });
+      patch.comebackAt = now; counts.comeback++;
+    }
+    const others = recentMs.filter(e => e.id !== id);
+    const digestToday = r.digestDay === day ? r.digestCount || 0 : 0;
+    if (others.length && r.milestoneAlerts !== false && hour >= 9 && hour <= 22 && digestToday < 4 && now - (r.lastDigestAt || 0) > 55 * 60e3 && now - (r.lastActiveAt || 0) > 30 * 60e3) {
+      const best = new Map();   // one line per player: their highest new milestone
+      for (const e of others) if (!best.has(e.id) || best.get(e.id).value < e.value) best.set(e.id, e);
+      const top = [...best.values()].sort((a, b) => b.value - a.value || b.at - a.at).slice(0, 3);
+      const title = others.length === 1 ? `${top[0].name} just crossed ${fmt(top[0].value)} points!` : `${top[0].name} just crossed ${fmt(top[0].value)} points!`;
+      const rest = top.slice(1).map(e => `${e.name} · ${fmt(e.value)}`).join(', ');
+      const body = (rest ? `Also: ${rest}${best.size > 3 ? ` and ${best.size - 3} more` : ''}. ` : '') + 'Can you beat them?';
+      await notify(id, { title, body, url: '/', tag: 'milestones' }, { note: false });
+      Object.assign(patch, { lastDigestAt: now, digestDay: day, digestCount: digestToday + 1 }); counts.digest++;
+    }
+    if (Object.keys(patch).length) await mutate('remind', key, cur => ({ ...cur, ...patch }), {});
+  }
+  console.log('[hourly]', JSON.stringify(counts));
+  return counts;
+}
+
 // ---------- push notifications ----------
 // Keys are generated once and kept in Blobs, so notifications work with no setup. To use your
 // own keys instead, set VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY (and optionally VAPID_SUBJECT).
@@ -372,7 +502,10 @@ const validSub = sub => sub && typeof sub.endpoint === 'string' && /^https:\/\//
   && sub.keys && typeof sub.keys.p256dh === 'string' && typeof sub.keys.auth === 'string' && sub.keys.p256dh.length < 200 && sub.keys.auth.length < 100;
 
 // Send a notification to every device a player has turned notifications on for. Never throws.
-async function notify(userId, payload) {
+// Every notification also lands in the player's in-game notification list (the bell), so players who
+// never allowed push still see it. Pass { note: false } for things that have their own inbox (chat).
+async function notify(userId, payload, opts = {}) {
+  if (opts.note !== false) await addNote(userId, { ...payload, kind: opts.kind || 'info' });
   try {
     const subs = (await store('push').get('u/' + userId, { type: 'json' })) || [];
     if (!subs.length) return;
@@ -405,7 +538,7 @@ async function pushUnsubscribe(req) {
 async function pushTest(req) {
   const s = await session(req);
   if (!s) return fail(401, 'Sign in first.');
-  await notify(s.id, { title: 'Notifications are on', body: "You'll hear about it here when someone challenges you.", url: '/#challenges', tag: 'test' });
+  await notify(s.id, { title: 'Notifications are on', body: "You'll hear about it here when someone challenges you.", url: '/#challenges', tag: 'test' }, { note: false });
   return json({ ok: true });
 }
 const fmt = n => Number(n).toLocaleString('en-US');
@@ -619,7 +752,7 @@ async function chatSend(req) {
     shouldPush = !watching && !(e.lastPushAt && now - e.lastPushAt < 45e3);
     return { ...ib, [cid]: { ...e, with: { id: s.id, name: s.name }, last: { text: preview, from: s.id, at: now }, unread: (e.unread || 0) + 1, updatedAt: now, ...(shouldPush ? { lastPushAt: now } : {}) } };
   }, {});
-  if (shouldPush) await notify(to.id, { title: s.name, body: preview, url: '/#chat-' + s.name, tag: 'chat-' + cid });
+  if (shouldPush) await notify(to.id, { title: s.name, body: preview, url: '/#chat-' + s.name, tag: 'chat-' + cid }, { note: false });
   return json({ message: msg });
 }
 
@@ -721,6 +854,11 @@ export default async (req) => {
       case 'POST log': return await clientLog(req);
       case 'GET config': return await publicConfig();
       case 'GET claim': return await claimStatus(url);
+      case 'POST activity': return await activity(req);
+      case 'GET community': return json(await community());
+      case 'GET notes': return await getNotes(req);
+      case 'POST notes/seen': return await notesSeen(req);
+      case 'POST prefs': return await setPrefs(req);
       case 'POST chat/send': return await chatSend(req);
       case 'GET chat/thread': return await chatThread(req, url);
       case 'GET chat/inbox': return await chatInbox(req);

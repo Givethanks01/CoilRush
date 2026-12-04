@@ -14,6 +14,7 @@ export const defaultProfile = () => ({
   dailyDay: '', dailyBest: 0,
   skin: 'ember', sound: true, music: true, musicVol: 70, sfxVol: 80, controls: 'dpad', graphics: 'auto',
   levels: { unlocked: 1, best: {}, stars: {} },
+  history: [], records: {}, milestones: {}, bestByDay: {}, ratingByDay: {}, goal: { day: '', runs: 0 }, timePlayed: 0,
   streak: 0, lastDay: '',
   mission: { day: '', progress: {}, done: {} },
   updatedAt: 0,
@@ -48,6 +49,10 @@ export function sanitize(p) {
   if (!p.levels || typeof p.levels !== 'object') p.levels = { unlocked: 1, best: {}, stars: {} };
   p.levels.unlocked = Math.max(1, Math.min(15, num(p.levels.unlocked) || 1));
   p.levels.best ||= {}; p.levels.stars ||= {};
+  if (!Array.isArray(p.history)) p.history = [];
+  for (const k of ['records', 'milestones', 'bestByDay', 'ratingByDay']) if (!p[k] || typeof p[k] !== 'object') p[k] = {};
+  if (!p.goal || typeof p.goal !== 'object') p.goal = { day: '', runs: 0 };
+  p.timePlayed = num(p.timePlayed);
   if (!p.mission || typeof p.mission !== 'object') p.mission = { day: '', progress: {}, done: {} };
   p.mission.progress ||= {}; p.mission.done ||= {};
   return p;
@@ -115,4 +120,48 @@ export function checkLive(p, missions, run) {
 export function commitRun(p, missions, run) {
   for (const m of missions) p.mission.progress[m.id] = missionValue(p, m, run);
   return checkLive(p, missions, null);
+}
+
+// ---------- progress & mastery ----------
+export const MILESTONES = [100, 200, 500, 700, 1000];
+export const DAILY_GOAL = 3;
+const counts = m => m === 'endless' || m === 'daily';   // Zen and Levels don't count toward score records
+
+// Skill rating: the average of your best 5 of your last 20 Endless / Daily runs. It rises as you improve
+// and doesn't drop from one bad run.
+export function skillRating(history) {
+  const top = history.filter(h => counts(h.mode)).slice(-20).map(h => h.score).sort((a, b) => b - a).slice(0, 5);
+  return top.length ? Math.round(top.reduce((a, b) => a + b, 0) / top.length) : 0;
+}
+function trim(obj, keep) { const ks = Object.keys(obj).sort(); for (const k of ks.slice(0, Math.max(0, ks.length - keep))) delete obj[k]; }
+
+// Fold a finished run into the player's journey. Returns what changed, for the results screen.
+export function recordRun(p, run, day = dayKey()) {
+  const out = { records: [], milestones: [], ratingBefore: skillRating(p.history), ratingAfter: 0, avgBefore: 0 };
+  const prev = p.history.filter(h => counts(h.mode)).slice(-10);
+  out.avgBefore = prev.length ? Math.round(prev.reduce((a, h) => a + h.score, 0) / prev.length) : 0;
+  p.history.push({ at: Date.now(), mode: run.mode, score: run.score, length: run.length, combo: run.combo, seconds: run.seconds });
+  if (p.history.length > 60) p.history.splice(0, p.history.length - 60);
+  p.timePlayed += Math.round(run.seconds);
+  if (p.goal.day !== day) p.goal = { day, runs: 0 };
+  p.goal.runs++;
+  out.goalRuns = p.goal.runs; out.goalJustDone = p.goal.runs === DAILY_GOAL;
+  if (counts(run.mode)) {
+    const r = p.records, beat = (k, v, label, better = (a, b) => a > b) => { if (v > 0 && (r[k] == null || better(v, r[k]))) { if (r[k] != null) out.records.push(label); r[k] = v; } };
+    beat('score', run.score, 'Best score');
+    beat('length', run.length, 'Longest snake');
+    beat('combo', run.combo, 'Best combo');
+    beat('seconds', Math.round(run.seconds), 'Longest run');
+    for (const m of [500, 1000]) if (run.cross && run.cross[m] != null) beat('fast' + m, run.cross[m], `Fastest to ${m.toLocaleString('en-US')}`, (a, b) => a < b);
+    for (const m of MILESTONES) if (run.score >= m && !p.milestones[m]) { p.milestones[m] = day; out.milestones.push(m); }
+    p.bestByDay[day] = Math.max(p.bestByDay[day] || 0, run.score); trim(p.bestByDay, 30);
+  }
+  out.ratingAfter = skillRating(p.history);
+  p.ratingByDay[day] = out.ratingAfter; trim(p.ratingByDay, 30);
+  return out;
+}
+export function lastDays(n, day = dayKey()) {
+  const out = [], d = new Date(day + 'T00:00:00Z');
+  for (let i = n - 1; i >= 0; i--) out.push(new Date(d.getTime() - i * 864e5).toISOString().slice(0, 10));
+  return out;
 }

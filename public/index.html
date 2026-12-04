@@ -28,6 +28,10 @@
         <span class="lvl" id="pLevel">Lv 1</span>
         <div class="xpbar"><i id="pXp"></i></div>
       </div>
+      <button class="icon-btn chat-btn" id="bellBtn" hidden aria-label="Notifications" aria-expanded="false" title="Notifications">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V11a6 6 0 1 1 12 0v6l1.5 2h-15z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M10 21a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <span class="tab-badge chat-badge" id="bellBadge" hidden>0</span>
+      </button>
       <button class="icon-btn chat-btn" id="chatBtn" hidden aria-label="Messages" title="Messages">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
         <span class="tab-badge chat-badge" id="chatBadge" hidden>0</span>
@@ -80,6 +84,10 @@
               <button class="btn small-btn" id="notifTest" hidden>Send a test</button>
               <button class="btn small-btn" id="notifToggle">Turn on</button>
             </div>
+            <div class="pref-rows" id="prefRows" hidden>
+              <label class="pref"><input type="checkbox" id="prefStreak" checked> Streak reminders</label>
+              <label class="pref"><input type="checkbox" id="prefMilestones" checked> When players hit milestones</label>
+            </div>
             <p class="ap-hint" id="notifHint">Get a notification when someone challenges you, even when the game is closed.</p>
           </div>
           <p class="ap-hint ap-version" id="appVersion">Coil Rush</p>
@@ -115,6 +123,7 @@
           <div class="menu-inner">
             <h1 class="wordmark">Coil <span>Rush</span></h1>
             <p class="tagline">Eat fast, chain combos, dodge the rocks.</p>
+            <div class="menu-banner" id="menuBanner" hidden></div>
             <div class="modes">
               <button class="mode" data-mode="endless">
                 <span class="mode-name">Endless</span>
@@ -176,6 +185,8 @@
             <div class="big-score" id="rScore">0</div>
             <p class="cause" id="rCause"></p>
             <div class="stars" id="rStars" hidden aria-label="Stars earned"><span></span><span></span><span></span></div>
+            <ul class="progress-list" id="rProgress" aria-label="Your progress"></ul>
+            <div class="remind-ask" id="rRemind" hidden><span id="rRemindText">Get a reminder before your streak ends?</span><button class="btn small-btn" id="rRemindBtn">Remind me</button></div>
             <span class="pill gold" id="rBest" hidden>New best</span>
             <p class="ch-status" id="rChallenge" hidden></p>
             <dl class="rstats">
@@ -237,6 +248,7 @@
         <button role="tab" id="tabBtn-missions" aria-selected="true" data-tab="missions">Missions</button>
         <button role="tab" id="tabBtn-leaders" aria-selected="false" data-tab="leaders">Leaderboard</button>
         <button role="tab" id="tabBtn-challenges" aria-selected="false" data-tab="challenges" hidden>Challenges<span class="tab-badge" id="chBadge" hidden>0</span></button>
+        <button role="tab" id="tabBtn-progress" aria-selected="false" data-tab="progress">Progress</button>
         <button role="tab" id="tabBtn-skins" aria-selected="false" data-tab="skins">Skins</button>
         <button role="tab" id="tabBtn-live" aria-selected="false" data-tab="live" hidden>Live</button>
       </div>
@@ -301,6 +313,11 @@
           <div><dt>Players</dt><dd id="lvPlayers">–</dd></div>
           <div><dt>Runs today</dt><dd id="lvRunsToday">–</dd></div>
         </dl>
+        <div class="community" id="communityBox" hidden>
+          <div class="cm-top"><b>This week together</b><span id="cmNums">0 / 25,000 berries</span></div>
+          <div class="cm-bar"><i id="cmFill"></i></div>
+          <small id="cmMine">Every berry anyone eats counts.</small>
+        </div>
         <h3 class="sub">Recent runs</h3>
         <ol class="feed" id="feedList"></ol>
         <form class="find" id="findForm">
@@ -308,6 +325,22 @@
           <input id="findName" placeholder="Find a player by username" autocomplete="off" maxlength="16" spellcheck="false">
           <button class="btn" type="submit">Find</button>
         </form>
+      </div>
+
+      <div class="panel" id="tab-progress" role="tabpanel" hidden>
+        <div class="panel-head"><h2>Your progress</h2><span class="muted" id="pgSince"></span></div>
+        <div class="pg-hero">
+          <div><span class="label">Skill rating</span><b id="pgRating">0</b><small id="pgRatingDelta"></small></div>
+          <svg class="pg-spark" id="pgSpark" viewBox="0 0 160 48" preserveAspectRatio="none" aria-label="Skill rating over the last 14 days"></svg>
+        </div>
+        <p class="note" id="pgRatingNote">Your rating is the average of your best 5 of your last 20 Endless and Daily runs, so it grows as you improve and never drops from one bad run.</p>
+        <h3 class="sub">Best score per day · last 14 days</h3>
+        <div class="pg-chart" id="pgChart"></div>
+        <h3 class="sub">Milestones</h3>
+        <div class="pg-badges" id="pgBadges"></div>
+        <h3 class="sub">Personal records</h3>
+        <dl class="pg-records" id="pgRecords"></dl>
+        <dl class="lifetime" id="pgLifetime"></dl>
       </div>
 
       <div class="panel" id="tab-skins" role="tabpanel" hidden>
@@ -390,6 +423,12 @@
     </div>
     <p class="form-err" id="plusErr" role="alert"></p>
   </div>
+</div>
+
+<div class="bell-panel" id="bellPanel" hidden role="dialog" aria-label="Notifications">
+  <div class="bp-head"><b>Notifications</b><button class="nb-x" id="bellClose" aria-label="Close">×</button></div>
+  <ul class="bp-list" id="bellList"></ul>
+  <p class="bp-foot" id="bellFoot"></p>
 </div>
 
 <div class="modal drawer" id="chatModal" hidden role="dialog" aria-modal="true" aria-label="Messages">

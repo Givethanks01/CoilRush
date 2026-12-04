@@ -27,7 +27,8 @@ let online = null, onlineChecked = false;
 const renderer = new Renderer($('board'));
 let state = 'menu';          // menu | select | ready | playing | paused | dying | over
 let curLevel = 1, selLevel = 1, levelResult = null;
-let challenge = null;        // the challenge this run counts for: { id, target, opp, reach, doc }
+let challenge = null;
+let runCross = {}, runProgress = null;     // seconds into the run each milestone was crossed; journey result        // the challenge this run counts for: { id, target, opp, reach, doc }
 let selMode = 'endless';
 let game = null, mode = 'endless';
 let demo = new Game('demo', (Math.random() * 2 ** 32) >>> 0);
@@ -59,6 +60,7 @@ function setState(s) {
   document.body.classList.toggle('in-run', s === 'playing' || s === 'ready' || s === 'paused');
   if (s !== 'menu') guardBack();
   if (s === 'over') overAt = performance.now();
+  if (s === 'menu') renderMenuBanner();
   if (s === 'paused' && prevState === 'playing') sfx.pause();
   if (s === 'playing' && prevState === 'paused') sfx.resume();
   setMood(s === 'menu' || s === 'select' ? 'menu' : s === 'paused' ? 'paused' : s === 'over' || s === 'dying' ? 'over' : game && game.fever > 0 ? 'fever' : 'play', game ? game.level : 1);
@@ -80,7 +82,7 @@ function start(m, quick = false, level = curLevel, opts = {}) {
   const seed = opts.seed != null ? opts.seed : m === 'daily' ? hashStr('daily:' + dayKey()) : (Math.random() * 2 ** 32) >>> 0;
   if (m === 'levels') { curLevel = selLevel = level; game = new Game(m, seed, LEVELS[level - 1]); }
   else game = new Game(m, seed);
-  levelResult = null;
+  levelResult = null; runCross = {}; runProgress = null;
   acc = 0; runTime = 0; readyT = 0; readyDur = quick ? 520 : 1050; runMissions = []; xpBefore = profile.xp;
   renderer.parts = []; renderer.floats = [];
   $('count').replaceChildren();
@@ -137,19 +139,33 @@ function endRun() {
     const prevBest = profile.best[mode] || 0;
     if (game.score > prevBest) { profile.best[mode] = game.score; if (mode !== 'daily') newBest = prevBest > 0; }
   }
+  runProgress = P.recordRun(profile, { mode, score: game.score, length: s.length, combo: s.maxCombo, seconds: runTime, cross: runCross });
   P.saveLocal(profile);
   online?.saveProfile(profile);
   const rankNow = P.levelInfo(profile.xp).level;
   if (ranked(mode)) {
     const res = online?.submit(mode, game.score, rankNow, profile.skin, Math.floor(runTime));
     online?.announce(mode, game.score);
-    if (res && res.then) res.then(r => { if (r && r.place && r.place <= 10) toast(`You're #${r.place} on the ${mode === 'daily' ? "today's" : 'all-time'} board!`, 'gold'); });
+    if (res && res.then) res.then(r => {
+      if (r && r.place && r.place <= 10) toast(`You're #${r.place} on the ${mode === 'daily' ? "today's" : 'all-time'} board!`, 'gold');
+      if (r && r.percentile != null && r.runsToday >= 5 && state === 'over') addProgressItem('🌍', `Better than <b>${r.percentile}%</b> of today's ${r.runsToday.toLocaleString()} runs`, r.percentile >= 75 ? 'gold' : '');
+    });
   }
   if (challenge && online?.challenges) {
     const ch = challenge;
     online.challenges.result(ch.id, game.score, Math.round(runTime * 10) / 10, ch.reach)
       .then(doc => { ch.doc = doc; if (challenge === ch) $('rChallenge').textContent = challengeStanding(doc); refreshChallenges(); })
       .catch(e => { if (challenge === ch) $('rChallenge').textContent = e.message || 'Could not send your result.'; });
+  }
+  if (online?.activity) {
+    const berries = s.berries;
+    online.activity(berries, Math.round(runTime)).then(r => {
+      if (r.streak && online.auth && online.auth.user) { profile.streak = r.streak; P.saveLocal(profile); renderPlayer(); }
+      if (r.community) {
+        renderCommunity(r.community);
+        if (berries > 0 && state === 'over') addProgressItem('🤝', `+${berries} berries to this week's community goal (${r.community.total.toLocaleString()} / ${r.community.goal.toLocaleString()})`, 'mint');
+      }
+    }).catch(() => {});
   }
   if (mode === 'levels' && online?.submitLevels) {
     const lv = profile.levels;
@@ -198,9 +214,43 @@ function fillResults(s, newBest, xpGain) {
   const unlocked = SKINS.filter(k => k.unlock > before.level && k.unlock <= after.level);
   for (const k of unlocked) { const li = el('li'); li.append(el('span', null, `New skin unlocked: ${k.name}`), el('b', null, '★')); list.append(li); }
   $('rGuest').hidden = !(online?.auth && !online.auth.user && mode !== 'zen');
+  renderRunProgress();
   $('coachText').textContent = '';
   $('btnCoach').hidden = false; $('btnCoach').disabled = false;
 }
+
+// ---------- after-run progress ("time well spent") ----------
+function addProgressItem(icon, html, cls = '') {
+  const li = el('li', cls), i = el('span', 'pi', icon), t = el('span'); t.innerHTML = html;   // html is built only from numbers and our own text
+  li.append(i, t); $('rProgress').append(li);
+}
+function renderRunProgress() {
+  $('rProgress').replaceChildren();
+  const p = runProgress; if (!p) return;
+  const counted = mode === 'endless' || mode === 'daily';
+  if (p.milestones.length) addProgressItem('🎉', `Milestone unlocked: <b>${Math.max(...p.milestones).toLocaleString()} points</b> for the first time`, 'gold');
+  if (p.records.length) addProgressItem('🏆', `New personal best: <b>${p.records.slice(0, 3).join(', ')}</b>`, 'gold');
+  if (counted && p.ratingAfter > 0) {
+    const d = p.ratingAfter - p.ratingBefore;
+    addProgressItem('📈', `Skill rating <b>${p.ratingAfter.toLocaleString()}</b>` + (d > 0 && p.ratingBefore > 0 ? ` <span class="up">▲ +${d}</span>` : ''));
+  }
+  if (counted && !p.records.length && p.avgBefore > 0 && game.score > p.avgBefore * 1.1)
+    addProgressItem('⬆️', `<b>${Math.round((game.score / p.avgBefore - 1) * 100)}%</b> above your recent average`);
+  if (p.goalJustDone) addProgressItem('✅', `<b>Daily goal done!</b> Come back tomorrow to keep your 🔥 ${Math.max(1, profile.streak)}-day streak growing.`, 'mint');
+  else if (p.goalRuns < P.DAILY_GOAL) addProgressItem('🎯', `Daily goal: <b>${p.goalRuns}/${P.DAILY_GOAL}</b> runs`);
+  // Ask for reminders at the moment they matter: right after a run, while a streak is going.
+  const box = $('rRemind'); box.hidden = true;
+  let asked = false; try { asked = localStorage.getItem('coilrush.remindAsked') === dayKey(); } catch (e) {}
+  if (online && online.push && !asked && profile.streak >= 1) {
+    if (!myId() && online.auth) { box.hidden = false; $('rRemindText').textContent = `Create a FREE account to protect your ${profile.streak}-day streak and get a reminder before it ends.`; $('rRemindBtn').textContent = 'Create account'; }
+    else if (myId() && notifState === 'off') { box.hidden = false; $('rRemindText').textContent = `Get a reminder before your ${profile.streak}-day streak ends?`; $('rRemindBtn').textContent = 'Remind me'; }
+  }
+}
+$('rRemindBtn').onclick = () => {
+  try { localStorage.setItem('coilrush.remindAsked', dayKey()); } catch (e) {}
+  $('rRemind').hidden = true;
+  if (!myId()) openRegister('A FREE account keeps your streak safe across devices.', false); else turnOnNotif();
+};
 
 // ---------- events from the engine ----------
 function handle(events) {
@@ -302,6 +352,14 @@ function tick(now) {
       runTime += dt / 1000; acc += dt;
       let iv = game.interval();
       while (acc >= iv && state === 'playing') { acc -= iv; handle(game.step()); iv = game.interval(); }
+      if (state === 'playing') {
+        let firstTime = 0;
+        for (const m of P.MILESTONES) if (runCross[m] == null && game.score >= m) {
+          runCross[m] = Math.round(runTime * 10) / 10;
+          if ((mode === 'endless' || mode === 'daily') && !profile.milestones[m]) firstTime = m;
+        }
+        if (firstTime) { toast(`🎉 First time over ${firstTime.toLocaleString()} points!`, 'gold'); sfx.level(); haptic([20, 30, 20]); }
+      }
       if (state === 'playing' && challenge && challenge.reach == null && game.score >= challenge.target) challengeHit();
       if (state === 'playing') liveMissions();
       alpha = state === 'playing' ? Math.min(1, acc / iv) : 1;
@@ -427,7 +485,70 @@ function renderBests() {
   document.querySelectorAll('.mode').forEach(b => b.classList.toggle('sel', b.dataset.mode === selMode));
   $('selName').textContent = MODES[selMode].name;
 }
-function renderAll() { renderPlayer(); renderMissions(); renderSkins(); renderBests(); renderBoard(); }
+function renderAll() { renderPlayer(); renderMissions(); renderSkins(); renderBests(); renderBoard(); renderMenuBanner(); renderProgress(); }
+function renderMenuBanner() {
+  const b = $('menuBanner'), today = dayKey(), runsToday = profile.goal.day === today ? profile.goal.runs : 0;
+  const streakAtRisk = profile.streak >= 1 && profile.lastDay === yesterdayKey() && runsToday === 0;
+  b.hidden = false; b.classList.remove('done');
+  if (streakAtRisk) b.replaceChildren(el('span', null, `🔥 Play one run today to keep your ${profile.streak}-day streak`));
+  else if (runsToday >= P.DAILY_GOAL) { b.classList.add('done'); b.replaceChildren(el('span', null, '✅ Daily goal done. Every extra run builds your rating.')); }
+  else { b.replaceChildren(el('span', null, `🎯 Daily goal: ${runsToday}/${P.DAILY_GOAL} runs`), el('small', null, profile.streak > 1 ? `🔥 ${profile.streak}-day streak` : 'Builds your streak')); }
+}
+const shortDate = d => new Date(d + 'T12:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+function renderProgress() {
+  const rating = P.skillRating(profile.history), days = P.lastDays(14);
+  $('pgRating').textContent = rating ? rating.toLocaleString() : '–';
+  // trend: compare with the rating from a week ago (or the earliest we have)
+  const past = days.slice(0, 7).map(d => profile.ratingByDay[d]).filter(v => v != null);
+  const delta = past.length ? rating - past[0] : 0;
+  $('pgRatingDelta').textContent = !rating ? 'Play Endless or Daily Run to get a rating' : delta > 0 ? `▲ +${delta} in the last week` : 'Your best 5 of your last 20 runs';
+  $('pgRatingDelta').className = delta > 0 ? 'up' : '';
+  // sparkline of rating over 14 days (carry the last known value forward)
+  let lastV = null; const pts = days.map(d => (lastV = profile.ratingByDay[d] ?? lastV));
+  const vals = pts.filter(v => v != null), svg = $('pgSpark');
+  if (vals.length > 1) {
+    const lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1;
+    const xy = pts.map((v, i) => v == null ? null : [i * (160 / 13), 44 - ((v - lo) / span) * 38]).filter(Boolean);
+    svg.innerHTML = `<polyline points="${xy.map(p => p.join(',')).join(' ')}" fill="none" stroke="#7af0cf" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`
+      + `<circle cx="${xy[xy.length - 1][0]}" cy="${xy[xy.length - 1][1]}" r="3.5" fill="#7af0cf"/>`;
+  } else svg.innerHTML = '';
+  // best score per day
+  const best = days.map(d => profile.bestByDay[d] || 0), max = Math.max(...best, 1), maxI = best.indexOf(Math.max(...best));
+  $('pgChart').replaceChildren(...days.map((d, i) => {
+    const bar = el('div', 'bar' + (best[i] ? '' : ' empty') + (i === 13 ? ' today' : '')), fill = el('i');
+    fill.style.height = Math.max(2, (best[i] / max) * 92) + '%';
+    bar.title = `${shortDate(d)}: ${best[i] ? best[i].toLocaleString() + ' points' : 'no runs'}`;
+    if (best[i] && (i === maxI || i === 13)) bar.append(el('span', null, best[i].toLocaleString()));
+    bar.append(fill); return bar;
+  }));
+  const axis = el('div', 'pg-axis'); axis.append(el('span', null, shortDate(days[0])), el('span', null, 'Today'));
+  $('pgChart').after(axis); document.querySelectorAll('.pg-axis').forEach((a, i, all) => { if (i < all.length - 1) a.remove(); });
+  // milestone badges
+  $('pgBadges').replaceChildren(...P.MILESTONES.map(m => {
+    const got = profile.milestones[m], d = el('div', 'bd' + (got ? ' got' : ''));
+    d.append(el('b', null, m.toLocaleString()), el('small', null, got ? shortDate(got) : 'Locked'));
+    d.title = got ? `First reached ${m.toLocaleString()} points on ${shortDate(got)}` : `Reach ${m.toLocaleString()} points in Endless or Daily Run`;
+    return d;
+  }));
+  const r = profile.records;
+  const rec = [['Best score', r.score != null ? r.score.toLocaleString() : '–'], ['Longest snake', r.length ?? '–'], ['Best combo', r.combo ? '×' + r.combo : '–'],
+    ['Longest run', r.seconds ? fmtTime(r.seconds) : '–'], ['Fastest to 500', r.fast500 != null ? r.fast500.toFixed(1) + 's' : '–'], ['Fastest to 1,000', r.fast1000 != null ? r.fast1000.toFixed(1) + 's' : '–']];
+  $('pgRecords').replaceChildren(...rec.map(([k, v]) => { const d = el('div'); d.append(el('dt', null, k), el('dd', null, String(v))); return d; }));
+  const mins = Math.round(profile.timePlayed / 60);
+  const life = [['Runs', profile.games.toLocaleString()], ['Time played', mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`], ['Berries', profile.eaten.toLocaleString()]];
+  $('pgLifetime').replaceChildren(...life.map(([k, v]) => { const d = el('div'); d.append(el('dt', null, k), el('dd', null, v)); return d; }));
+  $('pgSince').textContent = profile.games ? `${profile.games.toLocaleString()} runs so far` : '';
+}
+let cmMine = null;   // this player's share this week, from the last run's activity response
+function renderCommunity(c) {
+  if (!c) return;
+  if (c.mine != null) cmMine = { week: c.week, value: c.mine };
+  const mine = cmMine && cmMine.week === c.week ? cmMine.value : null;
+  $('communityBox').hidden = false;
+  $('cmNums').textContent = `${c.total.toLocaleString()} / ${c.goal.toLocaleString()} berries`;
+  $('cmFill').style.width = Math.min(100, (c.total / c.goal) * 100) + '%';
+  $('cmMine').textContent = mine != null ? `Your share this week: ${mine.toLocaleString()} berries. Every run counts.` : c.total >= c.goal ? 'Goal reached this week. Thank you, everyone!' : 'Every berry anyone eats this week counts.';
+}
 
 // leaderboard
 const boards = { daily: { state: 'idle', rows: [] }, all: { state: 'idle', rows: [] }, levels: { state: 'idle', rows: [] } };
@@ -650,7 +771,8 @@ $('btnMenu').onclick = () => { setState('menu'); renderBests(); };
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', String(x === b)));
-  for (const t of ['missions', 'leaders', 'challenges', 'skins', 'live']) $('tab-' + t).hidden = t !== b.dataset.tab;
+  for (const t of ['missions', 'leaders', 'challenges', 'progress', 'skins', 'live']) $('tab-' + t).hidden = t !== b.dataset.tab;
+  if (b.dataset.tab === 'progress') renderProgress();
   if (b.dataset.tab === 'challenges') refreshChallenges();
   try { localStorage.setItem('coilrush.tab', b.dataset.tab); } catch (e) {}
 });
@@ -846,6 +968,7 @@ async function onAuthChange(user) {
     renderPlusUI();
     if (online.push) { await online.push.adopt(); renderNotif(); }
     if (online.hasChat) { chatLastNotified = Date.now(); refreshInbox(); }
+    refreshNotes();
     if (acceptAfterLogin) { const id = acceptAfterLogin; acceptAfterLogin = null; chAct('accept', id, doc => { chInvite = null; startChallenge(doc); }); }
     else refreshChallenges();
     if (buyAfterLogin && !isPlus()) { buyAfterLogin = false; openPlus('Your account is ready'); }
@@ -853,7 +976,7 @@ async function onAuthChange(user) {
     P.useKey(P.GUEST_KEY);
     applyProfile(P.loadLocal());
     renderPlusUI();
-    renderNotif(); chWaiting = 0; chatUnread = 0; $('chatBadge').hidden = true; setTitle();
+    renderNotif(); chWaiting = 0; chatUnread = 0; $('chatBadge').hidden = true; refreshNotes(); setTitle();
   }
   renderBoard();
 }
@@ -890,8 +1013,18 @@ $('findForm').addEventListener('submit', e => {
 });
 
 const ago = t => { const s = Math.max(1, Math.round((Date.now() - t) / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`; };
+let msSeen = null, msToastAt = 0;
 async function renderFeed(data) {
   renderAcct();
+  if (data.community) renderCommunity(data.community);
+  // live milestone pop-ups (no permission needed)
+  const ms = data.events.filter(e => e.mode === 'milestone');
+  const fresh = msSeen != null ? ms.filter(e => e.at > msSeen && e.id !== myId()).sort((a, b) => b.value - a.value) : [];
+  if (fresh.length && Date.now() - msToastAt > 30e3) {
+    msToastAt = Date.now();
+    toast(`🎉 ${fresh[0].name} just crossed ${Number(fresh[0].value).toLocaleString()} points!` + (fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ''), 'gold');
+  }
+  msSeen = Math.max(msSeen || 0, ...ms.map(e => e.at), Date.now() - 60e3);
   const o = online.online();
   $('lvOnline').textContent = o ? o.here : '–';
   $('lvPlaying').textContent = o ? o.playing : '–';
@@ -906,7 +1039,8 @@ async function renderFeed(data) {
     const what = el('span', 'what'), who = el('b', null, e.name);
     who.onclick = () => openPlayer(e.name);
     if (isChampion(e.id)) { const c = el('span', 'crown-ic'); c.innerHTML = CROWN_SVG; what.append(c); }
-    const txt = e.mode === 'levels' ? ` cleared level ${e.level} ${'★'.repeat(e.stars || 1)}`
+    const txt = e.mode === 'milestone' ? ` crossed ${Number(e.value).toLocaleString()} points for the first time 🎉`
+      : e.mode === 'levels' ? ` cleared level ${e.level} ${'★'.repeat(e.stars || 1)}`
       : e.mode === 'challenge' ? (e.draw ? ` and ${e.vs} drew a ${Number(e.target).toLocaleString()} challenge` : ` beat ${e.vs} to ${Number(e.target).toLocaleString()}${e.reach != null ? ` in ${Number(e.reach).toFixed(1)}s` : ''}`)
       : ` scored ${Number(e.score).toLocaleString()} in ${MODES[e.mode]?.name || 'Endless'}`;
     what.append(who, document.createTextNode(txt));
@@ -1095,7 +1229,12 @@ function isChampion(id) {
 
 // ---------- challenges ----------
 let chWaiting = 0;
-function setTitle() { const n = chWaiting + (typeof chatUnread === 'number' ? chatUnread : 0); document.title = n ? `(${n}) Coil Rush` : 'Coil Rush'; }
+function setTitle() {
+  const n = chWaiting + (typeof chatUnread === 'number' ? chatUnread : 0) + (typeof notesUnread === 'number' ? notesUnread : 0);
+  document.title = n ? `(${n}) Coil Rush` : 'Coil Rush';
+  // Badge on the installed app's icon where supported (no notification permission needed on most platforms)
+  try { if (n && navigator.setAppBadge) navigator.setAppBadge(n).catch(() => {}); else if (!n && navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {}); } catch (e) {}
+}
 let chList = [], chKnown = null, chTarget = 1000, chInvite = null, acceptAfterLogin = null;
 const fmtLeft = ms => { if (ms <= 0) return 'ending now'; const h = Math.floor(ms / 3.6e6), m = Math.floor((ms % 3.6e6) / 6e4); return h ? `${h}h ${m}m` : `${Math.max(1, m)}m`; };
 const fmtRes = r => (!r ? 'no runs yet' : r.reach != null ? `${r.reach.toFixed(1)}s` : `best ${Number(r.best || 0).toLocaleString()}`);
@@ -1346,6 +1485,53 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('mess
   else { document.querySelector('.tabs [data-tab="challenges"]')?.click(); refreshChallenges(); }
 });
 
+// ---------- in-game notifications (the bell) — work without any permission ----------
+let notesUnread = 0, notesList = [], notesPrefs = null;
+const bellPanel = $('bellPanel'); document.body.append(bellPanel);
+const NOTE_ICON = { streak: '🔥', comeback: '🐍', milestone: '🎉', info: '⚔️' };
+async function refreshNotes() {
+  if (!online || !online.hasNotes || !myId()) { notesUnread = 0; $('bellBtn').hidden = true; setTitle(); return; }
+  $('bellBtn').hidden = false;
+  try { const r = await online.notes(); notesList = r.notes; notesUnread = r.unread; notesPrefs = r.prefs; } catch (e) { return; }
+  $('bellBadge').hidden = !notesUnread; $('bellBadge').textContent = notesUnread > 99 ? '99+' : notesUnread;
+  setTitle(); renderPrefs();
+  if (!bellPanel.hidden) renderBell();
+}
+function renderBell() {
+  const list = $('bellList');
+  if (!notesList.length) list.replaceChildren(el('li', 'empty', 'Nothing yet. Challenges, streak reminders and player milestones will show up here.'));
+  else list.replaceChildren(...notesList.map(n => {
+    const li = el('li', n.at > (notesSeenLocal || 0) ? 'new' : ''), b = el('button'), t = el('span', 'bt');
+    t.append(el('b', null, n.title), el('span', null, n.body));
+    b.append(el('span', 'bi', NOTE_ICON[n.kind] || '🔔'), t, el('time', null, ago2(n.at)));
+    b.onclick = () => { setBell(false); const h = (n.url || '').split('#')[1]; if (h) { location.hash = '#' + h; } else if (n.kind === 'milestone' && n.who) openPlayer(n.who); };
+    li.append(b); return li;
+  }));
+  $('bellFoot').textContent = notifState === 'on' ? '' : 'Tip: turn on notifications in Options to get these even when the game is closed.';
+}
+let notesSeenLocal = 0;
+function setBell(open) {
+  bellPanel.hidden = !open; $('bellBtn').setAttribute('aria-expanded', String(open));
+  if (!open) return;
+  guardBack();
+  const r = $('bellBtn').getBoundingClientRect();
+  bellPanel.style.top = Math.round(Math.max(r.bottom, document.querySelector('.top').getBoundingClientRect().bottom) + 8) + 'px';
+  bellPanel.style.right = Math.max(16, Math.round(innerWidth - r.right)) + 'px'; bellPanel.style.left = 'auto';
+  renderBell();
+  notesSeenLocal = Date.now();
+  if (notesUnread) { notesUnread = 0; $('bellBadge').hidden = true; setTitle(); online.notesSeen().catch(() => {}); }
+}
+$('bellBtn').onclick = e => { e.stopPropagation(); setBell(bellPanel.hidden); };
+$('bellClose').onclick = () => setBell(false);
+document.addEventListener('pointerdown', e => { if (!bellPanel.hidden && !bellPanel.contains(e.target) && !e.target.closest('#bellBtn')) setBell(false); });
+function renderPrefs() {
+  const show = !!(online && online.hasNotes && myId() && notesPrefs);
+  $('prefRows').hidden = !show;
+  if (show) { $('prefStreak').checked = notesPrefs.streakReminders; $('prefMilestones').checked = notesPrefs.milestoneAlerts; }
+}
+$('prefStreak').onchange = () => online.setPrefs({ streakReminders: $('prefStreak').checked }).then(() => toast($('prefStreak').checked ? 'Streak reminders on' : 'Streak reminders off')).catch(() => {});
+$('prefMilestones').onchange = () => online.setPrefs({ milestoneAlerts: $('prefMilestones').checked }).then(() => toast($('prefMilestones').checked ? 'Milestone alerts on' : 'Milestone alerts off')).catch(() => {});
+
 // ---------- direct messages ----------
 // While a chat is open it checks for new messages every 2.5s; otherwise the inbox is checked every
 // 20s (once a minute in a background tab) and push notifications cover the rest.
@@ -1515,6 +1701,7 @@ let backGuarded = false;
 function guardBack() { if (!backGuarded) { try { history.pushState({ coilBack: true }, ''); backGuarded = true; } catch (e) {} } }
 function handleBack() {
   if (!panel.hidden) { setPanel(false); return true; }
+  if (!bellPanel.hidden) { setBell(false); return true; }
   if (!$('chatMenu').hidden) { $('chatMenu').hidden = true; return true; }
   if (openModal) { if (openModal === 'chatModal' && chatWith) showInboxView(); else closeModal(); return true; }
   if (state === 'playing' || state === 'ready') { setState('paused'); return true; }
@@ -1586,6 +1773,8 @@ initOnline().then(async api => {
     $('tabBtn-live').hidden = false; $('lbLevels').hidden = false; $('tabBtn-challenges').hidden = false;
     refreshChallenges(); slowWhenHidden(refreshChallenges, 20000);
     $('chatBtn').hidden = false; refreshInbox(); slowWhenHidden(refreshInbox, 20000);
+    refreshNotes(); slowWhenHidden(refreshNotes, 30000);
+    if (api.community) renderCommunity(api.community);
     renderNotif();
     openChallengeHash();
     addEventListener('hashchange', openChallengeHash);   // link opened in a tab that already has the game

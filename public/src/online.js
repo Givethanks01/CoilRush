@@ -258,6 +258,14 @@ async function initNetlify() {
       },
     },
 
+    // Motivation: run activity (streak + community goal), in-game notifications, reminder preferences
+    hasNotes: true,
+    activity: (berries, seconds) => call('activity', { method: 'POST', body: { berries, seconds, tz: new Date().getTimezoneOffset() } }),
+    notes: () => call('notes'),
+    notesSeen: () => call('notes/seen', { method: 'POST' }),
+    setPrefs: prefs => call('prefs', { method: 'POST', body: prefs }),
+    get community() { return (feedData && feedData.community) || null; },
+
     // Direct messages
     hasChat: true,
     chat: {
@@ -332,7 +340,7 @@ async function initNetlify() {
       feedFns.add(data => {
         const keys = data.events.map(e => e.id + e.at);
         if (seen) for (const e of data.events) {
-          if (seen.has(e.id + e.at) || (auth && e.id === auth.user.id) || e.mode === 'levels') continue;
+          if (seen.has(e.id + e.at) || (auth && e.id === auth.user.id) || (e.mode !== 'endless' && e.mode !== 'daily')) continue;
           fn({ by: e.id, score: safeNum(e.score), mode: e.mode === 'daily' ? 'daily' : 'endless' });
         }
         seen = new Set(keys);
