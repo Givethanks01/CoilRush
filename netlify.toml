@@ -14,10 +14,22 @@
     Referrer-Policy = "strict-origin-when-cross-origin"
     X-Frame-Options = "DENY"
 
+# Always check for a newer version (cheap: unchanged files come back as "304 Not Modified"),
+# so players get updates as soon as a deploy finishes, including the Home Screen app.
 [[headers]]
   for = "/src/*"
   [headers.values]
-    Cache-Control = "public, max-age=300"
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/styles.css"
+  [headers.values]
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
 
 # The service worker must never be cached, or players would be stuck on an old version.
 [[headers]]
