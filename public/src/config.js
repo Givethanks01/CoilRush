@@ -1,4 +1,4 @@
-export const VERSION = '0.10.0';
+export const VERSION = '0.10.1';
 
 // Static game content: skins and their unlock levels, power-up metadata.
 export const SKINS = [

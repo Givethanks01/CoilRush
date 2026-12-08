@@ -260,7 +260,7 @@ async function initNetlify() {
 
     // Motivation: run activity (streak + community goal), in-game notifications, reminder preferences
     hasNotes: true,
-    activity: (berries, seconds) => call('activity', { method: 'POST', body: { berries, seconds, tz: new Date().getTimezoneOffset() } }),
+    activity: (berries, seconds, streak, lastDay) => call('activity', { method: 'POST', body: { berries, seconds, streak, lastDay, tz: new Date().getTimezoneOffset() } }),
     notes: () => call('notes'),
     notesSeen: () => call('notes/seen', { method: 'POST' }),
     setPrefs: prefs => call('prefs', { method: 'POST', body: prefs }),

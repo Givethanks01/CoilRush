@@ -61,6 +61,7 @@ function setState(s) {
   if (s !== 'menu') guardBack();
   if (s === 'over') overAt = performance.now();
   if (s === 'menu') renderMenuBanner();
+  if (s === 'over' || s === 'menu' || s === 'paused' || s === 'select') setTimeout(releaseSocial, s === 'over' ? 1600 : 300);
   if (s === 'paused' && prevState === 'playing') sfx.pause();
   if (s === 'playing' && prevState === 'paused') sfx.resume();
   setMood(s === 'menu' || s === 'select' ? 'menu' : s === 'paused' ? 'paused' : s === 'over' || s === 'dying' ? 'over' : game && game.fever > 0 ? 'fever' : 'play', game ? game.level : 1);
@@ -159,8 +160,11 @@ function endRun() {
   }
   if (online?.activity) {
     const berries = s.berries;
-    online.activity(berries, Math.round(runTime)).then(r => {
-      if (r.streak && online.auth && online.auth.user) { profile.streak = r.streak; P.saveLocal(profile); renderPlayer(); }
+    online.activity(berries, Math.round(runTime), profile.streak, profile.lastDay).then(r => {
+      if (r.streak && online.auth && online.auth.user && r.streak !== profile.streak) {
+        if (r.streak > profile.streak) toast(`🔥 Your streak is ${r.streak} days`, 'gold');
+        profile.streak = r.streak; P.saveLocal(profile); renderPlayer(); renderMenuBanner();
+      }
       if (r.community) {
         renderCommunity(r.community);
         if (berries > 0 && state === 'over') addProgressItem('🤝', `+${berries} berries to this week's community goal (${r.community.total.toLocaleString()} / ${r.community.goal.toLocaleString()})`, 'mint');
@@ -413,12 +417,37 @@ function updateHud() {
 }
 
 // ---------- toasts ----------
-function toast(text, kind = '') {
-  const box = $('toasts');
-  const t = el('div', 'toast ' + kind, text);
-  box.prepend(t);
-  while (box.children.length > 3) box.lastChild.remove();
-  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 320); }, 2600);
+// Notification island: one message at a time at the top of the screen (never over the board).
+// News about other players ({ social: true }) waits until your run is over, so it can't distract you.
+const islandQ = [], heldSocial = [];
+let islandBusy = false, islandSkip = null;
+const ISLAND_ICON = { gold: '🎉', mint: '✨', social: '👥', '': '🐍' };
+function toast(text, kind = '', opts = {}) {
+  if (opts.social && (state === 'playing' || state === 'ready' || state === 'dying')) {
+    heldSocial.push({ text, kind }); if (heldSocial.length > 12) heldSocial.shift(); return;
+  }
+  islandQ.push({ text, kind: opts.social ? 'social' : kind, icon: opts.icon, ms: opts.ms || Math.min(4200, 2200 + text.length * 18) });
+  if (islandQ.length > 4) islandQ.splice(0, islandQ.length - 4);     // never build a long backlog
+  pumpIsland();
+}
+function pumpIsland() {
+  if (islandBusy || !islandQ.length) return;
+  islandBusy = true;
+  const n = islandQ.shift(), box = $('toasts');
+  const t = el('div', 'toast ' + n.kind), m = /^(\p{Extended_Pictographic}\uFE0F?)\s*(.*)$/su.exec(n.text);
+  t.append(el('span', 'ti', n.icon || (m ? m[1] : ISLAND_ICON[n.kind] || '🐍')), el('span', 'tt', m ? m[2] : n.text));
+  t.style.setProperty('--ms', n.ms + 'ms');
+  box.replaceChildren(t);
+  requestAnimationFrame(() => requestAnimationFrame(() => t.classList.add('in')));
+  const done = () => { if (!t.isConnected || t.classList.contains('out')) return; t.classList.add('out'); setTimeout(() => { t.remove(); islandBusy = false; pumpIsland(); }, 300); };
+  const timer = setTimeout(done, n.ms);
+  t.onclick = () => { clearTimeout(timer); done(); };   // tap to dismiss
+}
+function releaseSocial() {
+  if (!heldSocial.length) return;
+  const items = heldSocial.splice(0);
+  if (items.length <= 2) items.forEach(i => toast(i.text, i.kind, { social: true }));
+  else { toast(items[items.length - 1].text, items[items.length - 1].kind, { social: true }); toast(`While you played: ${items.length - 1} more updates. See the bell and the Live tab.`, '', { social: true, icon: '🔔' }); }
 }
 
 // ---------- side panels ----------
@@ -1022,7 +1051,7 @@ async function renderFeed(data) {
   const fresh = msSeen != null ? ms.filter(e => e.at > msSeen && e.id !== myId()).sort((a, b) => b.value - a.value) : [];
   if (fresh.length && Date.now() - msToastAt > 30e3) {
     msToastAt = Date.now();
-    toast(`🎉 ${fresh[0].name} just crossed ${Number(fresh[0].value).toLocaleString()} points!` + (fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ''), 'gold');
+    toast(`🎉 ${fresh[0].name} just crossed ${Number(fresh[0].value).toLocaleString()} points!` + (fresh.length > 1 ? ` (+${fresh.length - 1} more)` : ''), 'gold', { social: true });
   }
   msSeen = Math.max(msSeen || 0, ...ms.map(e => e.at), Date.now() - 60e3);
   const o = online.online();
@@ -1039,7 +1068,8 @@ async function renderFeed(data) {
     const what = el('span', 'what'), who = el('b', null, e.name);
     who.onclick = () => openPlayer(e.name);
     if (isChampion(e.id)) { const c = el('span', 'crown-ic'); c.innerHTML = CROWN_SVG; what.append(c); }
-    const txt = e.mode === 'milestone' ? ` crossed ${Number(e.value).toLocaleString()} points for the first time 🎉`
+    const txt = e.mode === 'giveaway' ? ' won Coil Rush Plus in the giveaway 🎁'
+      : e.mode === 'milestone' ? ` crossed ${Number(e.value).toLocaleString()} points for the first time 🎉`
       : e.mode === 'levels' ? ` cleared level ${e.level} ${'★'.repeat(e.stars || 1)}`
       : e.mode === 'challenge' ? (e.draw ? ` and ${e.vs} drew a ${Number(e.target).toLocaleString()} challenge` : ` beat ${e.vs} to ${Number(e.target).toLocaleString()}${e.reach != null ? ` in ${Number(e.reach).toFixed(1)}s` : ''}`)
       : ` scored ${Number(e.score).toLocaleString()} in ${MODES[e.mode]?.name || 'Endless'}`;
@@ -1376,15 +1406,15 @@ async function refreshChallenges() {
       for (const c of list) {
         const prev = chKnown.get(c.id);
         if (!prev && c.status === 'pending' && c.from.id !== me) {
-          toast(`${c.from.name} challenged you to ${c.target.toLocaleString()}!`, 'gold'); sfx.goldenSpawn();
+          toast(`⚔️ ${c.from.name} challenged you to ${c.target.toLocaleString()}!`, 'gold', { social: true }); if (state !== 'playing') sfx.goldenSpawn();
           // Tab in the background and push isn't set up on this device: show a notification from the page.
           if (document.hidden && notifState !== 'on' && online.push) online.push.showLocal("You've been challenged!", `${c.from.name} challenged you to hit ${c.target.toLocaleString()} points.`);
         }
         if (prev && prev !== 'done' && c.status === 'done') {
           const opp = c.from.id === me ? c.to : c.from;
-          toast(c.winner === me ? `You beat ${opp.name} to ${c.target.toLocaleString()}!` : c.winner ? `${opp.name} beat you to ${c.target.toLocaleString()}` : `Your challenge with ${opp.name} was a draw`, c.winner === me ? 'gold' : '');
+          toast(c.winner === me ? `You beat ${opp.name} to ${c.target.toLocaleString()}!` : c.winner ? `${opp.name} beat you to ${c.target.toLocaleString()}` : `Your challenge with ${opp.name} was a draw`, c.winner === me ? 'gold' : '', { social: true });
         }
-        if (prev === 'pending' && c.status === 'active' && c.from.id === me) toast(`${c.to.name} accepted your ${c.target.toLocaleString()} challenge!`, 'mint');
+        if (prev === 'pending' && c.status === 'active' && c.from.id === me) toast(`${c.to.name} accepted your ${c.target.toLocaleString()} challenge!`, 'mint', { social: true });
       }
     }
     chKnown = new Map(list.map(c => [c.id, c.status]));
@@ -1488,7 +1518,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('mess
 // ---------- in-game notifications (the bell) — work without any permission ----------
 let notesUnread = 0, notesList = [], notesPrefs = null;
 const bellPanel = $('bellPanel'); document.body.append(bellPanel);
-const NOTE_ICON = { streak: '🔥', comeback: '🐍', milestone: '🎉', info: '⚔️' };
+const NOTE_ICON = { streak: '🔥', comeback: '🐍', milestone: '🎉', info: '⚔️', giveaway: '🎁' };
 async function refreshNotes() {
   if (!online || !online.hasNotes || !myId()) { notesUnread = 0; $('bellBtn').hidden = true; setTitle(); return; }
   $('bellBtn').hidden = false;
@@ -1561,7 +1591,7 @@ async function refreshInbox() {
   // pop-up for new messages that arrived while you weren't looking at that chat
   for (const c of data.conversations) {
     if (c.unread && c.last && c.last.at > chatLastNotified && c.last.from !== myId() && !(openModal === 'chatModal' && chatWith && chatWith.toLowerCase() === c.with.name.toLowerCase())) {
-      toast(`${c.with.name}: ${c.last.text}`, 'mint'); sfx.click();
+      toast(`💬 ${c.with.name}: ${c.last.text}`, 'mint', { social: true }); if (state !== 'playing') sfx.click();
       if (document.hidden && notifState !== 'on' && online.push) online.push.showLocal(c.with.name, c.last.text);
     }
   }
@@ -1792,7 +1822,7 @@ initOnline().then(async api => {
   api.onRun(async ({ by, score, mode: m }) => {
     const ps = by ? await api.profiles([by]) : {};
     const name = (by && ps[by] && ps[by].name) || 'Someone';
-    toast(`${name} just scored ${score.toLocaleString()} in ${MODES[m].name}`);
+    toast(`${name} just scored ${score.toLocaleString()} in ${MODES[m].name}`, '', { social: true });
   });
   setState(state);
   renderAll();

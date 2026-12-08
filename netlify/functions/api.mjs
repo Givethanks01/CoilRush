@@ -6,7 +6,7 @@
 // pin the signing key; if it's missing, a random key is generated once and kept in Blobs.
 import { getStore } from '@netlify/blobs';
 import webpush from 'web-push';
-import { scryptSync, randomBytes, createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
+import { scryptSync, randomBytes, createHmac, timingSafeEqual, randomUUID, randomInt } from 'node:crypto';
 
 export const config = { path: '/api/*' };
 
@@ -386,6 +386,13 @@ async function community(mine = null) {
 }
 
 // Called after every run (any mode). Signed-in players also get their streak counted on their own local day.
+// Streak repair. v0.10 started counting streaks on the server from 1 and overwrote longer streaks
+// players already had. Listed players get theirs restored once: "name" = one day for every day since
+// the account was created, "name:30" = exactly 30. Add more with STREAK_RESTORE="Eniola,Kai:12".
+const STREAK_RESTORE = new Map(['givethanks', ...(process.env.STREAK_RESTORE || '').split(',')].map(x => x.trim()).filter(Boolean)
+  .map(x => { const [n, d] = x.split(':'); return [n.toLowerCase(), d ? Math.max(1, Number(d) || 1) : null]; }));
+const dayNum = d => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5);
+
 async function activity(req) {
   const s = await session(req);
   const b = await body(req, 1000);
@@ -396,10 +403,20 @@ async function activity(req) {
   let rec = null;
   if (s) {
     const day = localDay(now, tz), yesterday = localDay(now - 864e5, tz);
+    const user = await store('users').get('name/' + s.name.toLowerCase(), { type: 'json' });
+    const ageDays = user && user.createdAt ? dayNum(day) - dayNum(localDay(Date.parse(user.createdAt), tz)) + 1 : 1;
+    // The game's own streak counts too (never lower a streak the player already had), as long as it
+    // was played today or yesterday and isn't longer than the account is old.
+    const claim = int(b.streak, 100000), claimDay = typeof b.lastDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.lastDay) ? b.lastDay : '';
+    const claimOk = claim > 0 && claimDay && Math.abs(dayNum(claimDay) - dayNum(day)) <= 1;
+    const restore = STREAK_RESTORE.has(s.name.toLowerCase()) ? (STREAK_RESTORE.get(s.name.toLowerCase()) ?? ageDays) : 0;
     rec = await mutate('remind', 'u/' + s.id, r => {
-      const streak = r.lastDay === day ? r.streak || 1 : r.lastDay === yesterday ? (r.streak || 0) + 1 : 1;
+      let streak = r.lastDay === day ? r.streak || 1 : r.lastDay === yesterday ? (r.streak || 0) + 1 : 1;
+      if (claimOk) streak = Math.max(streak, Math.min(claim, ageDays));
+      let restoredAt = r.restoredAt;
+      if (restore && !restoredAt) { streak = Math.max(streak, Math.min(restore, Math.max(ageDays, restore))); restoredAt = now; }
       const mineWeek = r.week === wk ? (r.weekBerries || 0) : 0;
-      return { ...r, name: s.name, tz, lastDay: day, streak, lastActiveAt: now, week: wk, weekBerries: mineWeek + berries, newWeekPlayer: r.week !== wk };
+      return { ...r, name: s.name, tz, lastDay: day, streak, restoredAt, lastActiveAt: now, week: wk, weekBerries: mineWeek + berries, newWeekPlayer: r.week !== wk };
     }, {});
   }
   if (berries > 0) await mutate('meta', 'week-' + wk, w => ({ berries: (w.berries || 0) + berries, players: (w.players || 0) + (rec && rec.newWeekPlayer ? 1 : 0) }), {});
@@ -448,7 +465,35 @@ async function setPrefs(req) {
 //  - 18:00: a gentle "we miss you" after 3+ days away (at most once a week).
 //  - Milestone digest: who crossed 100/200/500/700/1,000 in the last hour, at most once an hour and
 //    4 times a day, between 09:00 and 22:00, never to someone who played in the last 30 minutes.
+// One-time giveaway: Plus for one random player (not Pro accounts, not players who already have Plus).
+// It runs on the first hourly job after deploy. Set PLUS_GIVEAWAY=off to skip it.
+export async function runGiveaway(now = Date.now()) {
+  if (process.env.PLUS_GIVEAWAY === 'off') return null;
+  const meta = store('meta');
+  if (await meta.get('giveaway-1', { type: 'json' })) return null;
+  const claimed = await meta.setJSON('giveaway-1', { state: 'picking', at: now }, { onlyIfNew: true });   // only one run ever picks
+  if (!claimed.modified) return null;
+  const users = store('users'), plus = store('plus'), pool = [];
+  const { blobs } = await users.list({ prefix: 'name/' });
+  for (const { key } of blobs) {
+    const u = await users.get(key, { type: 'json' });
+    if (!u || isComped(u.name)) continue;
+    const p = await plus.get(u.id, { type: 'json' });
+    if (p && p.active) continue;
+    pool.push({ id: u.id, name: u.name });
+  }
+  if (!pool.length) { await meta.delete('giveaway-1'); return null; }   // nobody eligible yet: try again next hour
+  const winner = pool[randomInt(pool.length)];
+  await setPlus(winner.id, true, { since: new Date(now).toISOString(), giveaway: true });
+  await meta.setJSON('giveaway-1', { state: 'done', winner, at: now, poolSize: pool.length });
+  await pushFeed({ id: winner.id, name: winner.name, mode: 'giveaway', at: now });
+  await notify(winner.id, { title: '🎁 You won Coil Rush Plus!', body: 'Levels 6–15, the exclusive skins and the PLUS badge are now yours. Enjoy!', url: '/', tag: 'giveaway' }, { kind: 'giveaway' });
+  console.log('[giveaway] winner', JSON.stringify({ ...winner, poolSize: pool.length }));
+  return winner;
+}
+
 export async function runHourly(now = Date.now()) {
+  try { await runGiveaway(now); } catch (e) { console.warn('[giveaway] failed', e && e.message); }
   const remind = store('remind');
   const { blobs } = await remind.list({ prefix: 'u/' });
   const recentMs = ((await store('meta').get('milestones', { type: 'json' })) || []).filter(e => now - e.at < 65 * 60e3);

@@ -210,6 +210,15 @@ The **#1 player on each leaderboard** (Today, All-time and Levels) gets a gold c
 - on their profile, as "#1 All-time", "#1 Today" or "#1 Levels"
 - on their score cards
 
+## Restoring streaks and giveaways
+
+- **Restore a player's streak:** in Netlify, add the environment variable `STREAK_RESTORE` with comma-separated entries, then redeploy:
+  - `Eniola` sets their streak to one day for every day since the account was created
+  - `Kai:12` sets it to exactly 12
+
+  Each listed player is restored once, the next time they finish a run. GiveThanks is always on this list.
+- **The Plus giveaway** runs once, on the first hourly job after deploy. The winner is logged in **Logs → Functions → reminders** (`[giveaway] winner …`), stored in Blobs (`meta` → `giveaway-1`) and shown in the Live feed. Pro accounts and players who already have Plus are not eligible.
+
 ## Troubleshooting
 
 | What players see | Likely cause | Fix |
@@ -320,6 +329,10 @@ coil-rush/
 
 ## Changelog
 
+- **v0.10.1**:
+  - Notifications moved to a single pill at the top of the screen, never over the board. News about other players waits until your run ends; tap the pill to dismiss it.
+  - Streak fix: v0.10 reset streaks to 1. The server now never lowers the streak the game already had (capped at the account's age), and `STREAK_RESTORE` restores listed players. GiveThanks is restored to one day for every day since the account was created.
+  - One-time giveaway: the first hourly run gives Plus to one random eligible player and announces it in the feed (`PLUS_GIVEAWAY=off` skips it).
 - **v0.10**: Motivation and return:
   - After-run "Your progress" list (records, skill rating, percentile, milestones, community share, daily goal)
   - Progress tab, weekly community goal, in-game notification bell, streak banner, app badge
