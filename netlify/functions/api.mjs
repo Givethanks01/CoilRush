@@ -42,7 +42,7 @@ async function mutate(name, key, fn, init = null) {
 }
 // Complimentary Plus ("pro") accounts, by username. Add more without code via the PRO_USERS
 // environment variable (comma-separated usernames).
-const COMPED = new Set(['slimzy169', 'givethanks', ...(process.env.PRO_USERS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)]);
+const COMPED = new Set(['slimzzy169', 'givethanks', ...(process.env.PRO_USERS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)]);
 const isComped = name => COMPED.has(String(name || '').toLowerCase());
 async function hasPlus(id, name) {
   if (isComped(name)) return true;
@@ -195,13 +195,20 @@ async function submitScore(req) {
 
   const plus = await hasPlus(s.id, s.name);
   let tooFast = false, newMilestones = [];
+  const prevBest = { endless: 0, daily: 0 };
   const doc = await mutate('scores', s.id, d => {
     if (now - (d.lastAt || 0) < 2500) { tooFast = true; return undefined; }
     tooFast = false;
+    prevBest.endless = d.endless || 0; prevBest.daily = d.daily || 0;
     if (mode === 'levels') { d.stars = Math.max(d.stars || 0, int(b.stars, 45)); d.cleared = Math.max(d.cleared || 0, int(b.cleared, 15)); }
     else if (mode === 'endless') d.endless = Math.max(d.endless || 0, score);
-    if (mode !== 'levels') { newMilestones = MILESTONES.filter(m => (d.peak || 0) < m && score >= m); d.peak = Math.max(d.peak || 0, score); }
     else { if (d.dailyDay !== day) { d.dailyDay = day; d.daily = 0; } d.daily = Math.max(d.daily || 0, score); }
+    if (mode !== 'levels') {
+      // Players from before milestones existed: start from their best score, so old achievements aren't announced as new.
+      const before = d.peak != null ? d.peak : Math.max(prevBest.endless, prevBest.daily);
+      newMilestones = MILESTONES.filter(m => before < m && score >= m);
+      d.peak = Math.max(before, score);
+    }
     d.runs = (d.runs || 0) + 1; d.lastAt = now; d.rank = rank; d.skin = skin; d.name = s.name; d.plus = plus;
     return d;
   }, { id: s.id, name: s.name, endless: 0, daily: 0, dailyDay: '', stars: 0, cleared: 0, runs: 0, lastAt: 0 });
@@ -492,7 +499,31 @@ export async function runGiveaway(now = Date.now()) {
   return winner;
 }
 
+// One-time repair for the v0.10 bug that stopped Daily Run scores from saving: rebuild today's Daily
+// board from the Daily runs still in the feed. Runs once per day key; later runs save normally.
+export async function repairDaily(now = Date.now()) {
+  const day = new Date(now).toISOString().slice(0, 10), meta = store('meta');
+  const flag = await meta.setJSON('daily-repair-' + day, { at: now }, { onlyIfNew: true });
+  if (!flag.modified) return 0;
+  const start = Date.parse(day + 'T00:00:00Z');
+  const runs = ((await meta.get('feed', { type: 'json' })) || []).filter(e => e.mode === 'daily' && e.at >= start && e.score > 0);
+  const best = new Map();
+  for (const e of runs) if (!best.has(e.id) || best.get(e.id).score < e.score) best.set(e.id, e);
+  for (const e of best.values()) {
+    const d = await mutate('scores', e.id, doc => {
+      if (!doc.id) return undefined;
+      if (doc.dailyDay !== day) { doc.dailyDay = day; doc.daily = 0; }
+      if (e.score <= (doc.daily || 0)) return undefined;
+      return { ...doc, daily: e.score };
+    }, {});
+    if (d && d.id) await upsertBoard('daily-' + day, { id: e.id, name: e.name, score: Math.max(d.daily || 0, e.score), rank: d.rank || 1, skin: d.skin || 'ember', plus: !!d.plus, at: e.at }, (n, o) => n.score > o.score);
+  }
+  console.log('[daily-repair]', day, 'rebuilt', best.size, 'player(s)');
+  return best.size;
+}
+
 export async function runHourly(now = Date.now()) {
+  try { await repairDaily(now); } catch (e) { console.warn('[daily-repair] failed', e && e.message); }
   try { await runGiveaway(now); } catch (e) { console.warn('[giveaway] failed', e && e.message); }
   const remind = store('remind');
   const { blobs } = await remind.list({ prefix: 'u/' });

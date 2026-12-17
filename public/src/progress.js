@@ -48,13 +48,13 @@ export function sanitize(p) {
   p.musicVol = vol(p.musicVol, 70); p.sfxVol = vol(p.sfxVol, 80);
   if (!p.levels || typeof p.levels !== 'object') p.levels = { unlocked: 1, best: {}, stars: {} };
   p.levels.unlocked = Math.max(1, Math.min(15, num(p.levels.unlocked) || 1));
-  p.levels.best ||= {}; p.levels.stars ||= {};
+  p.levels.best = p.levels.best || {}; p.levels.stars = p.levels.stars || {};
   if (!Array.isArray(p.history)) p.history = [];
   for (const k of ['records', 'milestones', 'bestByDay', 'ratingByDay']) if (!p[k] || typeof p[k] !== 'object') p[k] = {};
   if (!p.goal || typeof p.goal !== 'object') p.goal = { day: '', runs: 0 };
   p.timePlayed = num(p.timePlayed);
   if (!p.mission || typeof p.mission !== 'object') p.mission = { day: '', progress: {}, done: {} };
-  p.mission.progress ||= {}; p.mission.done ||= {};
+  p.mission.progress = p.mission.progress || {}; p.mission.done = p.mission.done || {};
   return p;
 }
 
