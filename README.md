@@ -81,7 +81,7 @@ Plus is a **one-time purchase** that unlocks levels 6–15, three exclusive skin
 - The game sends players to your Payment Link with `client_reference_id=<their account id>`. When Stripe confirms the payment, it calls `/api/stripe-webhook`. The function checks Stripe's signature and marks that account as Plus.
 - A refund in Stripe (`charge.refunded`) removes Plus automatically.
 - To grant or remove Plus by hand, open Netlify → your site → **Blobs** → store `plus`. Each account id has a record with `"active": true` or `false`.
-- **Pro (free Plus) accounts:** `Slimzy169` and `GiveThanks` always have Plus. To give it to more players without touching code, set the environment variable `PRO_USERS` to a comma-separated list of usernames (for example `alice,bob99`) and redeploy.
+- **Pro (free Plus) accounts:** `Slimzzy169` and `GiveThanks` always have Plus. To give it to more players without touching code, set the environment variable `PRO_USERS` to a comma-separated list of usernames (for example `alice,bob99`) and redeploy.
 
 ## Sharing
 
@@ -329,6 +329,12 @@ coil-rush/
 
 ## Changelog
 
+- **v0.10.2** (bug fixes):
+  - Daily Run scores weren't being saved since v0.10, so the Daily leaderboard showed 0. Fixed, and the next hourly run rebuilds today's Daily board from the live feed.
+  - Levels runs no longer reset players' daily records.
+  - Players from before v0.10 aren't announced as crossing milestones they reached long ago.
+  - The Pro account is the real **Slimzzy169**; the unregistered "Slimzy169" can no longer claim free Pro.
+  - Older phones (iOS 13 / Chrome under 85) no longer fail to load the game.
 - **v0.10.1**:
   - Notifications moved to a single pill at the top of the screen, never over the board. News about other players waits until your run ends; tap the pill to dismiss it.
   - Streak fix: v0.10 reset streaks to 1. The server now never lowers the streak the game already had (capped at the account's age), and `STREAK_RESTORE` restores listed players. GiveThanks is restored to one day for every day since the account was created.
