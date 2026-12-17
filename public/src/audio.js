@@ -109,6 +109,10 @@ export const sfx = {
   rock: () => { tone(midi(43), { dur: 0.14, type: 'square', vol: 0.035, cutoff: 900 }); tone(midi(43), { t: 0.18, dur: 0.14, type: 'square', vol: 0.03, cutoff: 900 }); },
   rockLand: () => { tone(90, { dur: 0.22, type: 'sine', vol: 0.18, slide: 0.5 }); hiss({ dur: 0.12, vol: 0.08, type: 'lowpass', freq: 900 }); },
   close: () => { tone(midi(93), { dur: 0.07, type: 'sine', vol: 0.06 }); tone(midi(98), { t: 0.05, dur: 0.09, type: 'sine', vol: 0.06 }); },
+  shield() {
+    tone(midi(79), { dur: 0.2, type: 'square', vol: 0.06, cutoff: 3000 }); tone(midi(86), { t: 0.06, dur: 0.3, type: 'sine', vol: 0.1 });
+    hiss({ dur: 0.3, vol: 0.07, type: 'bandpass', freq: 2500, sweep: 0.4, q: 2 });
+  },
   grace: () => tone(110, { dur: 0.12, type: 'sine', vol: 0.12, slide: 0.8 }),
   fever() {
     hiss({ dur: 0.7, vol: 0.08, type: 'bandpass', freq: 400, sweep: 12, q: 2 });

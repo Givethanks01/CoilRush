@@ -210,6 +210,13 @@ The **#1 player on each leaderboard** (Today, All-time and Levels) gets a gold c
 - on their profile, as "#1 All-time", "#1 Today" or "#1 Levels"
 - on their score cards
 
+## Friends and clubs (v0.11)
+
+- **Friends:** add players by username, from the Friends tab or the **Add friend** button on any player card. If both players send a request, they become friends straight away. Friends show as online (green), playing (gold) or "seen 2h ago". The **Friends** leaderboard ranks you against them. Requests send a notification. Limits: 200 friends and 50 pending requests.
+- **Clubs:** create one with a name (3–24 characters) and a 2–4 letter tag, or join an open club from the Top clubs list. Invite-only clubs need the 6-character code; `https://<your-site>/#club-CODE` joins straight from a link. Each club holds up to 30 players and has its own chat wall. Owners can remove members and switch the club between open and invite-only. If the owner leaves, ownership passes to the longest-serving member; the last member to leave closes the club.
+- **Weekly totals:** every Endless, Daily and Blitz point a member scores counts toward the club's total for the week. Totals reset each Monday (UTC). The club tag shows next to names on the leaderboards.
+- Data lives in the Blobs stores `social` and `clubs`. Last-seen times live in `seen`.
+
 ## Restoring streaks and giveaways
 
 - **Restore a player's streak:** in Netlify, add the environment variable `STREAK_RESTORE` with comma-separated entries, then redeploy:
@@ -329,6 +336,13 @@ coil-rush/
 
 ## Changelog
 
+- **v0.11.0** (friends, clubs, new content):
+  - **Friends:** requests, online and playing status, a Friends leaderboard, and an Add friend button on player cards.
+  - **Clubs:** up to 30 players, weekly club points, top clubs and search, invite codes and links, a club chat wall, and owner tools.
+  - **Blitz mode:** 60 seconds to score as much as you can. Golden plums come every 3rd berry and add 3 seconds. It has its own ranked leaderboard and crown.
+  - **New power-ups:** **Shield** (saves you from one crash) and **Double** (all points ×2 for a few seconds).
+  - **New skins:** Neon Lime (rank 16) and Sunset (rank 20).
+  - The Daily Run seed now includes the new power-ups.
 - **v0.10.2** (bug fixes):
   - Daily Run scores weren't being saved since v0.10, so the Daily leaderboard showed 0. Fixed, and the next hourly run rebuilds today's Daily board from the live feed.
   - Levels runs no longer reset players' daily records.

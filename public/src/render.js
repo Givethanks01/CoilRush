@@ -185,6 +185,12 @@ export class Renderer {
       }
     }
     ctx.restore();
+    if (g.fx.shield > 0) {
+      const fade = g.fx.shield < 30 && Math.floor(time / 120) % 2 ? 0.25 : 0.75;
+      ctx.save(); ctx.strokeStyle = `rgba(255,211,107,${fade})`; ctx.lineWidth = Math.max(2, cs * 0.08);
+      ctx.shadowColor = '#ffd36b'; ctx.shadowBlur = this.lowFx ? 0 : cs * 0.5;
+      ctx.beginPath(); ctx.arc(hx, hy, cs * (0.72 + 0.04 * Math.sin(time / 150)), 0, 7); ctx.stroke(); ctx.restore();
+    }
     if (g.fx.magnet > 0) {
       ctx.save(); ctx.strokeStyle = 'rgba(198,162,255,.35)'; ctx.setLineDash([cs * 0.2, cs * 0.25]); ctx.lineWidth = 2;
       ctx.lineDashOffset = -time / 30;
@@ -241,6 +247,13 @@ export class Renderer {
     } else if (o.kind === 'slow') {
       ctx.beginPath(); ctx.arc(cx, cy, s * 0.75, 0, 7); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - s * 0.5); ctx.moveTo(cx, cy); ctx.lineTo(cx + s * 0.35, cy + s * 0.1); ctx.stroke();
+    } else if (o.kind === 'shield') {
+      ctx.beginPath(); ctx.moveTo(cx, cy - s * 0.75); ctx.lineTo(cx + s * 0.62, cy - s * 0.45); ctx.lineTo(cx + s * 0.5, cy + s * 0.25);
+      ctx.quadraticCurveTo(cx + s * 0.3, cy + s * 0.6, cx, cy + s * 0.78); ctx.quadraticCurveTo(cx - s * 0.3, cy + s * 0.6, cx - s * 0.5, cy + s * 0.25);
+      ctx.lineTo(cx - s * 0.62, cy - s * 0.45); ctx.closePath(); ctx.fill();
+    } else if (o.kind === 'double') {
+      ctx.font = `700 ${Math.round(s * 1.15)}px Fredoka, system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('×2', cx, cy + s * 0.05);
     } else {
       ctx.lineWidth = cs * 0.1;
       ctx.beginPath(); ctx.arc(cx, cy - s * 0.05, s * 0.5, Math.PI, 0, true); ctx.stroke();

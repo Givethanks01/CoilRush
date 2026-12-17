@@ -5,7 +5,10 @@ import { mulberry32 } from './rng.js';
 export const GRID = 21;
 export const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
 export const OPP = { up: 'down', down: 'up', left: 'right', right: 'left' };
-export const POWERS = ['ghost', 'slow', 'magnet'];
+export const POWERS = ['ghost', 'slow', 'magnet', 'shield', 'double'];
+// How many ticks each power-up lasts. Shield lasts until it saves you (or runs out).
+export const FX_DUR = { ghost: 45, slow: 32, magnet: 45, shield: 300, double: 60 };
+export const BLITZ_MS = 60000;
 
 export class Game {
   // opts (Levels mode): { walls: [cellKey], portals: [[{x,y},{x,y}]], wrap, rocks, target, speed, start, n }
@@ -25,11 +28,12 @@ export class Game {
     this.prev = this.snake.map(c => ({ ...c }));
     this.dir = st.dir; this.queue = []; this.grow = 0;
     this.rocks = []; this.berry = null; this.golden = null; this.power = null;
-    this.fx = { ghost: 0, slow: 0, magnet: 0 };
+    this.fx = { ghost: 0, slow: 0, magnet: 0, shield: 0, double: 0 };
+    this.timeLeft = mode === 'blitz' ? BLITZ_MS : 0;
     this.score = 0; this.combo = 0; this.comboT = 0; this.comboWin = 1;
     this.level = this.stage || 1; this.eaten = 0; this.ticks = 0; this.alive = true; this.cause = '';
     this.fever = 0; this.graceUsed = false; this.closeCd = 0;
-    this.stats = { berries: 0, goldens: 0, powers: 0, maxCombo: 1, ghostPasses: 0, maxLevel: 1, fevers: 0, closeCalls: 0 };
+    this.stats = { berries: 0, goldens: 0, powers: 0, maxCombo: 1, ghostPasses: 0, maxLevel: 1, fevers: 0, closeCalls: 0, saves: 0 };
     this.spawnBerry();
   }
 
@@ -38,7 +42,7 @@ export class Game {
 
   interval() {
     if (this.mode === 'levels') return Math.max(60, this.baseSpeed - this.eaten * 1.2) * (this.fx.slow > 0 ? 1.6 : 1);
-    const base = this.mode === 'zen' ? 150 : this.mode === 'demo' ? 105 : Math.max(64, 136 - (this.level - 1) * 8);
+    const base = this.mode === 'zen' ? 150 : this.mode === 'demo' ? 105 : this.mode === 'blitz' ? Math.max(64, 112 - (this.level - 1) * 6) : Math.max(64, 136 - (this.level - 1) * 8);
     return this.fx.slow > 0 ? base * 1.6 : base;
   }
 
@@ -68,7 +72,7 @@ export class Game {
 
   spawnBerry() {
     this.berry = this.freeCell();
-    if (this.berry) { this.comboT = 0; this.comboWin = this.dist(this.head, this.berry) + 8; }
+    if (this.berry) { this.comboT = 0; this.comboWin = this.dist(this.head, this.berry) + (this.mode === 'blitz' ? 10 : 8); }
   }
   spawnGolden() {
     const c = this.freeCell((x, y) => this.dist(this.head, { x, y }) >= 4);
@@ -87,6 +91,21 @@ export class Game {
     });
     if (c) this.rocks.push({ ...c, warn: 14 });
     return c;
+  }
+
+  // A heading that doesn't crash on the next tick, preferring the one with the most room.
+  safeTurn() {
+    const h = this.head; let best = null, room = -1;
+    for (const d of Object.keys(DIRS)) {
+      if (d === OPP[this.dir]) continue;
+      const [dx, dy] = DIRS[d]; let x = h.x + dx, y = h.y + dy;
+      if (this.wrap) { x = (x + GRID) % GRID; y = (y + GRID) % GRID; }
+      else if (x < 0 || y < 0 || x >= GRID || y >= GRID) continue;
+      if (this.blocked(x, y)) continue;
+      const r = this.flood(x, y, 80);
+      if (r > room) { room = r; best = d; }
+    }
+    return best;
   }
 
   // Relative steering for the turn-button controls.
@@ -127,6 +146,10 @@ export class Game {
   step() {
     const ev = [];
     if (!this.alive) return ev;
+    if (this.mode === 'blitz') {
+      this.timeLeft -= this.interval();
+      if (this.timeLeft <= 0) { this.timeLeft = 0; this.alive = false; this.won = true; this.cause = 'time'; ev.push({ type: 'timeup' }); return ev; }
+    }
     this.prev = this.snake.map(c => ({ x: c.x, y: c.y }));
     this.ticks++;
     if (this.queue.length) this.dir = this.queue.shift();
@@ -145,6 +168,13 @@ export class Game {
     const hitSelf = !out && this.snakeAt(nx, ny, pop), hitRock = !!(rock && rock.warn <= 0);
     const cause = out || this.wallAt(nx, ny) ? 'wall' : (hitSelf && !ghost) ? 'self' : (hitRock && !ghost) ? 'rock' : '';
     if (cause) {
+      // Shield: absorbs the crash and swerves the snake onto a safe heading.
+      if (this.fx.shield > 0) {
+        this.fx.shield = 0; this.stats.saves++; this.queue = []; this.graceUsed = false;
+        const safe = this.safeTurn(); if (safe) this.dir = safe;
+        ev.push({ type: 'shield', cause, x: this.head.x, y: this.head.y });
+        return ev;
+      }
       // Grace tick: hold still for one beat so a late turn can still save the run.
       if (!this.graceUsed) { this.graceUsed = true; ev.push({ type: 'grace', cause }); return ev; }
       return this.die(cause, ev);
@@ -172,7 +202,7 @@ export class Game {
     if (eatB) {
       this.combo = this.comboT <= this.comboWin || this.fever > 0 ? Math.min(7, this.combo + 1) : 0;
       if (this.combo === 7 && this.fever === 0) { this.fever = 45; this.stats.fevers++; ev.push({ type: 'fever' }); }
-      const pts = 10 * this.mult * (this.fever > 0 ? 2 : 1);
+      const pts = 10 * this.mult * (this.fever > 0 ? 2 : 1) * (this.fx.double > 0 ? 2 : 1);
       this.score += pts; this.eaten++; this.stats.berries++;
       this.stats.maxCombo = Math.max(this.stats.maxCombo, this.mult);
       ev.push({ type: 'eat', x: nx, y: ny, pts, mult: this.mult });
@@ -196,19 +226,20 @@ export class Game {
           }
         }
       }
-      if (!this.golden && (this.eaten % 7 === 0 || this.rng() < 0.07)) { this.spawnGolden(); if (this.golden) ev.push({ type: 'goldenSpawn' }); }
-      if (!this.power && this.mode !== 'demo' && this.eaten % 9 === 4) { this.spawnPower(); if (this.power) ev.push({ type: 'powerSpawn', kind: this.power.kind }); }
+      if (!this.golden && (this.eaten % (this.mode === 'blitz' ? 3 : 7) === 0 || this.rng() < 0.07)) { this.spawnGolden(); if (this.golden) ev.push({ type: 'goldenSpawn' }); }
+      if (!this.power && this.mode !== 'demo' && this.eaten % (this.mode === 'blitz' ? 5 : 9) === 4) { this.spawnPower(); if (this.power) ev.push({ type: 'powerSpawn', kind: this.power.kind }); }
     }
     if (eatG) {
       this.grow += 1;
-      const pts = 50 * this.mult * (this.fever > 0 ? 2 : 1);
+      const pts = 50 * this.mult * (this.fever > 0 ? 2 : 1) * (this.fx.double > 0 ? 2 : 1);
+      const bonusMs = this.mode === 'blitz' ? 3000 : 0; this.timeLeft += bonusMs;
       this.score += pts; this.stats.goldens++;
-      ev.push({ type: 'golden', x: nx, y: ny, pts });
+      ev.push({ type: 'golden', x: nx, y: ny, pts, bonusMs });
       this.golden = null;
     }
     if (this.power && this.power.x === nx && this.power.y === ny) {
       const k = this.power.kind;
-      this.fx[k] = k === 'slow' ? 32 : 45;
+      this.fx[k] = FX_DUR[k];
       this.stats.powers++; this.score += 25;
       ev.push({ type: 'power', kind: k, x: nx, y: ny, pts: 25 });
       this.power = null;

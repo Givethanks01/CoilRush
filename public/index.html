@@ -135,6 +135,11 @@
                 <span class="mode-desc">Same seed for every player today.</span>
                 <span class="mode-best">Today <i data-best="daily">0</i></span>
               </button>
+              <button class="mode" data-mode="blitz">
+                <span class="mode-name">Blitz <em class="new">New</em></span>
+                <span class="mode-desc">60 seconds. Golden plums add 3s.</span>
+                <span class="mode-best">Best <i data-best="blitz">0</i></span>
+              </button>
               <button class="mode" data-mode="levels">
                 <span class="mode-name">Levels <em class="new">15</em></span>
                 <span class="mode-desc">Clear a maze to unlock the next one.</span>
@@ -248,6 +253,8 @@
         <button role="tab" id="tabBtn-missions" aria-selected="true" data-tab="missions">Missions</button>
         <button role="tab" id="tabBtn-leaders" aria-selected="false" data-tab="leaders">Leaderboard</button>
         <button role="tab" id="tabBtn-challenges" aria-selected="false" data-tab="challenges" hidden>Challenges<span class="tab-badge" id="chBadge" hidden>0</span></button>
+        <button role="tab" id="tabBtn-friends" aria-selected="false" data-tab="friends" hidden>Friends<span class="tab-badge" id="frBadge" hidden>0</span></button>
+        <button role="tab" id="tabBtn-club" aria-selected="false" data-tab="club" hidden>Club</button>
         <button role="tab" id="tabBtn-progress" aria-selected="false" data-tab="progress">Progress</button>
         <button role="tab" id="tabBtn-skins" aria-selected="false" data-tab="skins">Skins</button>
         <button role="tab" id="tabBtn-live" aria-selected="false" data-tab="live" hidden>Live</button>
@@ -270,7 +277,9 @@
           <div class="seg" role="group" aria-label="Board">
             <button id="lbDaily" aria-pressed="true">Today</button>
             <button id="lbAll" aria-pressed="false">All-time</button>
+            <button id="lbBlitz" aria-pressed="false">Blitz</button>
             <button id="lbLevels" aria-pressed="false" hidden>Levels</button>
+            <button id="lbFriends" aria-pressed="false" hidden>Friends</button>
           </div>
         </div>
         <ol class="leaders" id="leaderList"></ol>
@@ -303,6 +312,30 @@
           <button class="btn primary" id="chCreate" type="submit">Create challenge link</button>
         </form>
         <div class="ch-lists" id="chLists"></div>
+      </div>
+
+      <div class="panel" id="tab-friends" role="tabpanel" hidden>
+        <div class="panel-head"><h2>Friends</h2><span class="muted" id="frCount"></span></div>
+        <div class="ch-guest" id="frGuest" hidden>
+          <p>Add friends to see when they're online, race their best scores and get a ping when they beat you. Create a FREE account to start.</p>
+          <button class="btn primary" id="frSignup">Create a FREE account</button>
+        </div>
+        <form class="find" id="frForm" novalidate>
+          <label for="frName" class="sr">Add a friend by username</label>
+          <input id="frName" placeholder="Add a friend by username" autocomplete="off" maxlength="16" spellcheck="false" autocapitalize="off">
+          <button class="btn primary" type="submit">Add</button>
+        </form>
+        <p class="form-err" id="frErr" role="alert"></p>
+        <div id="frLists"></div>
+      </div>
+
+      <div class="panel" id="tab-club" role="tabpanel" hidden>
+        <div class="panel-head"><h2 id="clTitle">Clubs</h2><span class="muted" id="clSub"></span></div>
+        <div class="ch-guest" id="clGuest" hidden>
+          <p>Join a club of up to 30 players. Every point you score counts toward your club's weekly total. Create a FREE account to join one.</p>
+          <button class="btn primary" id="clSignup">Create a FREE account</button>
+        </div>
+        <div id="clBody"></div>
       </div>
 
       <div class="panel" id="tab-live" role="tabpanel" hidden>
@@ -386,7 +419,8 @@
     <div class="pm-head"><img id="pmAvatar" alt=""><div><h2 id="pmName">Player</h2><p class="muted" id="pmSince"></p></div></div>
     <div class="crowns" id="pmCrowns"></div>
     <dl class="pstats" id="pmStats"></dl>
-    <div class="actions" id="pmActions" hidden><button class="btn primary" id="pmChallenge">Challenge</button><button class="btn" id="pmMessage">Message</button></div>
+    <div class="actions" id="pmActions" hidden><button class="btn primary" id="pmChallenge">Challenge</button><button class="btn" id="pmMessage">Message</button><button class="btn" id="pmFriend" hidden>Add friend</button></div>
+    <p class="pm-club" id="pmClub" hidden></p>
     <p class="form-err" id="pmErr" role="alert"></p>
   </div>
 </div>

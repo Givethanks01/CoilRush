@@ -1,5 +1,5 @@
 // App shell: state machine, game loop, input, HUD, panels. Wires engine + renderer + progress + online.
-import { Game, autopilot } from './game.js';
+import { Game, autopilot, FX_DUR } from './game.js';
 import { Renderer } from './render.js';
 import { sfx, unlockAudio, setSound, setMusic, setMood, suspendAudio, setVolumes } from './audio.js';
 import { LEVELS, starsFor } from './levels.js';
@@ -45,7 +45,7 @@ const skin = () => {
   const s = SKINS.find(k => k.id === profile.skin);
   return s && !(s.plus && !isPlus()) ? s : SKINS[0];
 };
-const ranked = m => m === 'endless' || m === 'daily';       // leaderboard
+const ranked = m => m === 'endless' || m === 'daily' || m === 'blitz';       // leaderboard
 const missionMode = m => m !== 'zen';                       // missions count
 const fmtTime = s => (s >= 60 ? `${Math.floor(s / 60)}m ${String(Math.floor(s % 60)).padStart(2, '0')}s` : `${Math.floor(s)}s`);
 const haptic = ms => { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} };
@@ -183,7 +183,7 @@ function endRun() {
   setState('over');
 }
 
-const CAUSES = { wall: 'You hit the wall.', self: 'You bit your own tail.', rock: 'You crashed into a rock.' };
+const CAUSES = { wall: 'You hit the wall.', self: 'You bit your own tail.', rock: 'You crashed into a rock.', time: "Time's up! Golden plums add 3 seconds." };
 function fillResults(s, newBest, xpGain) {
   const lvl = mode === 'levels' ? LEVELS[curLevel - 1] : null;
   $('rMode').textContent = challenge ? `Challenge · ${challenge.target.toLocaleString()} vs ${challenge.opp}`
@@ -270,7 +270,17 @@ function handle(events) {
       case 'golden':
         sfx.golden(); renderer.gulp = 1;
         renderer.burst(e.x, e.y, '#ffc94a', 26, 1.4);
-        renderer.float(e.x, e.y, `+${e.pts}`, '#ffc94a');
+        renderer.float(e.x, e.y, e.bonusMs ? `+${e.pts} · +${e.bonusMs / 1000}s` : `+${e.pts}`, '#ffc94a');
+        break;
+      case 'shield':
+        sfx.shield(); haptic([25, 30, 25]); renderer.shake = 0.35; renderer.flash = 0.2;
+        renderer.burst(e.x, e.y, '#ffd36b', 24, 1.4); renderer.float(e.x, e.y, 'Shield saved you!', '#ffd36b');
+        break;
+      case 'timeup':
+        sfx.clear(); haptic([30, 50, 30]); renderer.flash = 0;
+        game.snake.forEach((c, i) => { if (i % 2 === 0) renderer.burst(c.x, c.y, i % 4 ? '#ffc94a' : '#ff8fb0', 5, 1.2); });
+        toast(`Time! ${game.score.toLocaleString()} points in Blitz`, 'gold');
+        dyingT = 0; state = 'dying';
         break;
       case 'goldenSpawn': sfx.goldenSpawn(); toast('A golden plum appeared. Grab it before it fades!', 'gold'); break;
       case 'powerSpawn': sfx.powerSpawn(); break;
@@ -396,8 +406,10 @@ function updateHud() {
   const live = state !== 'menu' && state !== 'select' && game;
   setText('hScore', live ? game.score.toLocaleString() : '0');
   const lvMode = live && mode === 'levels', chMode = live && challenge;
-  setText('hSpeedLabel', chMode ? 'Target' : lvMode ? `Level ${curLevel}` : 'Speed');
-  setText('hSpeed', chMode ? `${Math.min(game.score, challenge.target).toLocaleString()}/${challenge.target.toLocaleString()}` : lvMode ? `${game.eaten}/${game.target}` : live ? String(game.level) : '1');
+  const bzMode = live && mode === 'blitz';
+  setText('hSpeedLabel', chMode ? 'Target' : lvMode ? `Level ${curLevel}` : bzMode ? 'Time' : 'Speed');
+  setText('hSpeed', chMode ? `${Math.min(game.score, challenge.target).toLocaleString()}/${challenge.target.toLocaleString()}` : lvMode ? `${game.eaten}/${game.target}` : bzMode ? `${Math.ceil(game.timeLeft / 1000)}s` : live ? String(game.level) : '1');
+  $('hSpeed').classList.toggle('low', !!(bzMode && game.timeLeft <= 10000 && game.alive));
   const bm = live ? mode : selMode;
   setText('hBest', (bm === 'levels' ? profile.levels.best[String(live ? curLevel : selLevel)] || 0 : bm === 'daily' ? dailyBest() : profile.best[bm] || 0).toLocaleString());
   const mult = live ? game.mult : 1;
@@ -413,7 +425,7 @@ function updateHud() {
     box.dataset.key = key; box.replaceChildren();
     for (const [k] of chips) { const c = el('span', 'chip', POWER_INFO[k].name); c.dataset.k = k; c.style.setProperty('--c', POWER_INFO[k].color); box.append(c); }
   }
-  for (const c of box.children) { const k = c.dataset.k; c.style.setProperty('--p', (game.fx[k] / (k === 'slow' ? 32 : 45)).toFixed(3)); }
+  for (const c of box.children) { const k = c.dataset.k; c.style.setProperty('--p', (game.fx[k] / FX_DUR[k]).toFixed(3)); }
 }
 
 // ---------- toasts ----------
@@ -580,11 +592,16 @@ function renderCommunity(c) {
 }
 
 // leaderboard
-const boards = { daily: { state: 'idle', rows: [] }, all: { state: 'idle', rows: [] }, levels: { state: 'idle', rows: [] } };
+const boards = { daily: { state: 'idle', rows: [] }, all: { state: 'idle', rows: [] }, blitz: { state: 'idle', rows: [] }, levels: { state: 'idle', rows: [] } };
 let boardTab = 'daily', boardRender = 0;
 async function renderBoard() {
   const token = ++boardRender;
-  const list = $('leaderList'), note = $('leaderNote'), b = boards[boardTab];
+  const list = $('leaderList'), note = $('leaderNote');
+  let b = boards[boardTab];
+  if (boardTab === 'friends') {
+    const rows = online && online.auth && online.auth.user ? friendsBoardRows() : null;
+    b = rows ? { state: 'ready', rows } : { state: 'loading', rows: [] };
+  }
   if (!online || !online.hasBoard) {
     list.replaceChildren(el('li', 'empty', !onlineChecked
       ? 'Connecting to the leaderboard…'
@@ -596,16 +613,18 @@ async function renderBoard() {
   if (b.state === 'loading' || b.state === 'idle') { list.replaceChildren(el('li', 'empty', 'Loading scores…')); return; }
   if (b.state === 'error') { list.replaceChildren(el('li', 'empty', 'Scores could not be loaded. Reload the page to try again.')); return; }
   if (!b.rows || !b.rows.length) {
-    list.replaceChildren(el('li', 'empty', boardTab === 'daily' ? 'No Daily Run scores yet today. Finish one to take #1.' : boardTab === 'levels' ? 'Nobody has cleared a level yet. Be the first.' : 'No Endless scores yet. Finish a run to take #1.'));
+    list.replaceChildren(el('li', 'empty', boardTab === 'daily' ? 'No Daily Run scores yet today. Finish one to take #1.' : boardTab === 'levels' ? 'Nobody has cleared a level yet. Be the first.' : boardTab === 'blitz' ? 'No Blitz scores yet. 60 seconds is all it takes to take #1.' : 'No Endless scores yet. Finish a run to take #1.'));
   } else {
     const ps = await online.profiles(b.rows.map(r => r.id));
     if (token !== boardRender) return;
     list.replaceChildren(...b.rows.map((r, i) => {
       const p = ps[r.id] || {}, me = r.id === online.uid;
       const li = el('li', me ? 'me' : '');
-      const img = el('img'); img.alt = ''; if (p.avatarUrl) img.src = p.avatarUrl;
-      const who = el('span', 'who', p.name || (me ? 'You' : 'Player'));
+      const img = el('img'); img.alt = ''; if (p.avatarUrl || r.name) img.src = p.avatarUrl || avatarFor(r.name);
+      const who = el('span', 'who', p.name || r.name || (me ? 'You' : 'Player'));
+      if (r.club) who.append(el('span', 'club-tag', r.club));
       if (r.plus) who.append(el('span', 'plus-tag', 'PLUS'));
+      if (boardTab === 'friends' && r.online) who.append(el('i', 'dot on'));
       if (me) who.append(el('small', null, 'you'));
       const pts = el('span', 'pts', boardTab === 'levels' ? `★ ${r.score}` : r.score.toLocaleString());
       if (boardTab === 'levels') pts.append(el('small', null, `${r.cleared}/15`));
@@ -624,6 +643,8 @@ async function renderBoard() {
   }
   const mine = online.myBest(boardTab);
   note.textContent = b.state === 'slow' ? 'Still waiting for the scoreboard. It may be out of date.'
+    : boardTab === 'friends' ? (frData && !frData.friends.length ? 'Add friends from the Friends tab to race their best Endless scores here.' : 'You and your friends, by best Endless score.')
+    : boardTab === 'blitz' ? `Most points in 60 seconds. Golden plums add 3s. ${mine ? 'Your best: ' + mine.toLocaleString() + '.' : ''}`
     : boardTab === 'levels' ? `Most level stars collected (out of 45). ${mine ? 'You have ' + mine + '.' : ''}`
     : boardTab === 'daily' ? `Everyone plays the same seed today. ${mine ? 'Your best today: ' + mine.toLocaleString() + '.' : ''}`
       : `Best Endless runs of all time. ${mine ? 'Your best: ' + mine.toLocaleString() + '.' : ''}`;
@@ -693,9 +714,9 @@ function steer(d) {
   if (state === 'select') { moveLevel(d); return; }
   if (state === 'playing' || state === 'ready') game.enqueue(d);
   else if (state === 'menu') {
-    const order = ['endless', 'daily', 'levels', 'zen'];
-    if (d === 'left' || d === 'up') selMode = order[(order.indexOf(selMode) + 3) % 4];
-    else selMode = order[(order.indexOf(selMode) + 1) % 4];
+    const order = ['endless', 'daily', 'blitz', 'levels', 'zen'], n = order.length;
+    if (d === 'left' || d === 'up') selMode = order[(order.indexOf(selMode) + n - 1) % n];
+    else selMode = order[(order.indexOf(selMode) + 1) % n];
     sfx.click(); renderBests();
   }
 }
@@ -800,19 +821,25 @@ $('btnMenu').onclick = () => { setState('menu'); renderBests(); };
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', String(x === b)));
-  for (const t of ['missions', 'leaders', 'challenges', 'progress', 'skins', 'live']) $('tab-' + t).hidden = t !== b.dataset.tab;
+  for (const t of ['missions', 'leaders', 'challenges', 'friends', 'club', 'progress', 'skins', 'live']) $('tab-' + t).hidden = t !== b.dataset.tab;
   if (b.dataset.tab === 'progress') renderProgress();
+  if (b.dataset.tab === 'friends') refreshFriends();
+  const wasClub = clubTabOpen; clubTabOpen = b.dataset.tab === 'club';
+  if (clubTabOpen) refreshClub();
+  if (wasClub !== clubTabOpen && online && online.clubs) startClubPoll();
   if (b.dataset.tab === 'challenges') refreshChallenges();
   try { localStorage.setItem('coilrush.tab', b.dataset.tab); } catch (e) {}
 });
 function pickBoard(which) {
   boardTab = which;
-  for (const [id, w] of [['lbDaily', 'daily'], ['lbAll', 'all'], ['lbLevels', 'levels']]) $(id).setAttribute('aria-pressed', String(w === which));
+  for (const [id, w] of [['lbDaily', 'daily'], ['lbAll', 'all'], ['lbBlitz', 'blitz'], ['lbLevels', 'levels'], ['lbFriends', 'friends']]) $(id).setAttribute('aria-pressed', String(w === which));
   renderBoard();
 }
 $('lbDaily').onclick = () => pickBoard('daily');
 $('lbAll').onclick = () => pickBoard('all');
 $('lbLevels').onclick = () => pickBoard('levels');
+$('lbBlitz').onclick = () => pickBoard('blitz');
+$('lbFriends').onclick = () => { pickBoard('friends'); refreshFriends(); };
 
 function toggleSound() {
   profile.sound = !profile.sound; setSound(profile.sound);
@@ -1001,17 +1028,23 @@ async function onAuthChange(user) {
     if (acceptAfterLogin) { const id = acceptAfterLogin; acceptAfterLogin = null; chAct('accept', id, doc => { chInvite = null; startChallenge(doc); }); }
     else refreshChallenges();
     if (buyAfterLogin && !isPlus()) { buyAfterLogin = false; openPlus('Your account is ready'); }
+    if (online.friends) {
+      $('lbFriends').hidden = false; frKnownIn = null; await refreshFriends(); await refreshClub();
+      if (pendingClubCode) { const code = pendingClubCode; pendingClubCode = null; if (!clubMine) clubAct(() => online.clubs.join({ code }), 'You joined the club!'); }
+    }
   } else {
     P.useKey(P.GUEST_KEY);
     applyProfile(P.loadLocal());
     renderPlusUI();
     renderNotif(); chWaiting = 0; chatUnread = 0; $('chatBadge').hidden = true; refreshNotes(); setTitle();
+    frData = null; clubMine = null; clubPeek = null; $('lbFriends').hidden = true; if (boardTab === 'friends') pickBoard('daily');
+    renderFriends(); refreshClub();
   }
   renderBoard();
 }
 
-const PLAYER_FIELDS = [['Rank', 'rank'], ['Runs', 'runs'], ['Endless best', 'endless'], ['Daily best today', 'daily'], ['Level stars', 'stars'], ['Levels cleared', 'cleared'], ['Challenge wins', 'challengeWins']];
-const CROWN_NAMES = { endless: '#1 All-time', daily: '#1 Today', levels: '#1 Levels' };
+const PLAYER_FIELDS = [['Rank', 'rank'], ['Runs', 'runs'], ['Endless best', 'endless'], ['Daily best today', 'daily'], ['Blitz best', 'blitz'], ['Level stars', 'stars'], ['Levels cleared', 'cleared'], ['Challenge wins', 'challengeWins']];
+const CROWN_NAMES = { endless: '#1 All-time', daily: '#1 Today', blitz: '#1 Blitz', levels: '#1 Levels' };
 async function openPlayer(name) {
   if (!online?.player) return;
   $('pmName').textContent = name; $('pmSince').textContent = 'Loading…'; $('pmErr').textContent = '';
@@ -1024,10 +1057,27 @@ async function openPlayer(name) {
     $('pmSince').textContent = (p.plus ? 'Plus member · ' : '') + 'Playing since ' + new Date(p.joined).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
     $('pmCrowns').replaceChildren(...(p.crowns || []).map(k => { const c = el('span', 'crown-chip'); c.innerHTML = CROWN_SVG; c.append(CROWN_NAMES[k] || '#1'); return c; }));
     const me = online.auth && online.auth.user;
-    $('pmActions').hidden = !(online.hasChallenges && (!me || me.id !== p.id));
+    $('pmActions').hidden = !((online.hasChallenges || online.friends) && (!me || me.id !== p.id));
     $('pmChallenge').onclick = () => { closeModal(); openChallengeForm(p.name); };
     $('pmMessage').hidden = !online.hasChat;
     $('pmMessage').onclick = () => { closeModal(); openChat(p.name); };
+    const fb = $('pmFriend'), fs = p.friend;
+    fb.hidden = !online.friends || !me || !fs || me.id === p.id;
+    if (!fb.hidden) {
+      fb.textContent = fs === 'friends' ? '✓ Friends' : fs === 'incoming' ? 'Accept friend' : fs === 'outgoing' ? 'Request sent' : 'Add friend';
+      fb.disabled = fs === 'outgoing'; fb.className = 'btn' + (fs === 'incoming' ? ' primary' : '');
+      fb.onclick = async () => {
+        if (fs === 'friends') { if (!confirm(`Remove ${p.name} from your friends?`)) return; }
+        fb.disabled = true;
+        try {
+          const r = fs === 'friends' ? await online.friends.remove(p.name) : fs === 'incoming' ? await online.friends.accept(p.name) : await online.friends.request(p.name);
+          toast(fs === 'friends' ? `Removed ${p.name}` : r.status === 'friends' ? `You and ${p.name} are now friends` : `Friend request sent to ${p.name}`, 'mint');
+          refreshFriends(); closeModal();
+        } catch (e) { $('pmErr').textContent = e.message; fb.disabled = false; }
+      };
+    }
+    $('pmClub').hidden = !p.club;
+    if (p.club) { $('pmClub').replaceChildren(el('span', 'club-badge', p.club.tag), ' ' + p.club.name); $('pmClub').onclick = async () => { try { clubPeek = myId() && clubMine && clubMine.id === p.club.id ? null : await online.clubs.get(p.club.id); closeModal(); document.querySelector('.tabs [data-tab="club"]')?.click(); renderClub(); } catch (e) {} }; }
     $('pmStats').replaceChildren(...PLAYER_FIELDS.map(([k, f]) => {
       const d = el('div'); d.append(el('dt', null, k), el('dd', null, f === 'stars' ? `${p.stars} / 45` : f === 'cleared' ? `${p.cleared} / 15` : Number(p[f] || 0).toLocaleString())); return d;
     }));
@@ -1748,7 +1798,7 @@ $('btnCoach').onclick = async () => {
   const sample = online?.sample; if (!sample) return;
   const btn = $('btnCoach'), out = $('coachText');
   btn.disabled = true; out.textContent = 'Thinking…';
-  const prompt = `You coach players of Coil Rush, a snake arcade game on a 21x21 grid. Rules: berries give 10 points times the combo multiplier; eating the next berry quickly raises the combo up to x8, being slow resets it. Golden plums are worth 50 times the multiplier and fade after a few seconds. Power-ups: Ghost (pass through your tail and rocks), Slow-mo, Magnet (pulls food toward you). Speed rises every 6 berries, and in Endless and Daily Run rocks start dropping from speed 3 with a blinking warning first. Walls kill except in Zen.
+  const prompt = `You coach players of Coil Rush, a snake arcade game on a 21x21 grid. Rules: berries give 10 points times the combo multiplier; eating the next berry quickly raises the combo up to x8, being slow resets it. Golden plums are worth 50 times the multiplier and fade after a few seconds. Power-ups: Ghost (pass through your tail and rocks), Slow-mo, Magnet (pulls food toward you), Shield (saves you from one crash), Double (points count twice). Blitz mode is a 60-second sprint where golden plums add 3 seconds. Speed rises every 6 berries, and in Endless and Daily Run rocks start dropping from speed 3 with a blinking warning first. Walls kill except in Zen.
 
 Give this player ONE specific, encouraging tip for their next run, in at most two short sentences. No greeting, no lists.
 
@@ -1783,6 +1833,274 @@ if (location.hash === '#daily' || location.hash === '#levels') { selMode = locat
 setState('menu');
 requestAnimationFrame(frame);
 
+// ---------- friends ----------
+let frData = null, frKnownIn = null, frBusy = false;
+const seenText = f => f.online ? (f.playing ? 'Playing now' : 'Online') : f.seenAt ? `Seen ${ago(f.seenAt)} ago` : 'Not seen yet';
+const dot = f => el('i', 'dot' + (f.online ? (f.playing ? ' playing' : ' on') : ''));
+async function refreshFriends() {
+  if (!online || !online.friends || !myId()) { frData = null; renderFriends(); return; }
+  try {
+    const d = await online.friends.list();
+    if (frKnownIn) for (const r of d.incoming) if (!frKnownIn.has(r.id)) toast(`👋 ${r.name} wants to be friends`, 'mint', { social: true });
+    frKnownIn = new Set(d.incoming.map(r => r.id));
+    frData = d;
+  } catch (e) {}
+  renderFriends();
+  if (boardTab === 'friends') renderBoard();
+}
+async function frAct(fn, name, okMsg) {
+  if (frBusy) return; frBusy = true; $('frErr').textContent = '';
+  try { await online.friends[fn](name); if (okMsg) toast(okMsg, 'mint'); sfx.click(); await refreshFriends(); }
+  catch (e) { $('frErr').textContent = e.message || 'Something went wrong.'; }
+  finally { frBusy = false; }
+}
+function frRow(f, buttons, sub) {
+  const li = el('li', 'fr-row');
+  const img = el('img'); img.alt = ''; img.src = avatarFor(f.name);
+  const who = el('span', 'who'); const nm = el('b', null, f.name);
+  if (f.club) nm.append(el('span', 'club-tag', f.club));
+  who.append(nm, el('small', null, sub));
+  const av = el('span', 'av'); av.append(img); if (f.online != null) av.append(dot(f));
+  li.append(av, who);
+  const btns = el('span', 'fr-btns');
+  for (const [label, cls, fn] of buttons) { const b = el('button', 'btn small ' + cls, label); b.onclick = e => { e.stopPropagation(); fn(); }; btns.append(b); }
+  li.append(btns);
+  li.tabIndex = 0; li.onclick = () => openPlayer(f.name); li.onkeydown = e => { if (e.key === 'Enter' && e.target === li) openPlayer(f.name); };
+  return li;
+}
+function renderFriends() {
+  const signedIn = !!myId();
+  $('frGuest').hidden = signedIn; $('frForm').hidden = !signedIn;
+  const box = $('frLists'); box.replaceChildren();
+  $('frBadge').hidden = true; $('frCount').textContent = '';
+  if (!signedIn) return;
+  if (!frData) { box.append(el('p', 'ch-empty', 'Loading your friends…')); return; }
+  const { friends, incoming, outgoing } = frData;
+  if (incoming.length) {
+    box.append(el('h3', null, 'Friend requests'));
+    const ol = el('ol', 'fr-list');
+    ol.append(...incoming.map(r => frRow(r, [['Accept', 'primary', () => frAct('accept', r.name, `You and ${r.name} are now friends`)], ['Decline', '', () => frAct('remove', r.name)]], `Asked ${ago(r.at)} ago`)));
+    box.append(ol);
+    $('frBadge').hidden = false; $('frBadge').textContent = incoming.length;
+  }
+  const on = friends.filter(f => f.online).length;
+  $('frCount').textContent = friends.length ? `${on} of ${friends.length} online` : '';
+  box.append(el('h3', null, 'Your friends'));
+  if (!friends.length) box.append(el('p', 'ch-empty', 'No friends yet. Add someone by username above, or tap a player on the leaderboard and choose Add friend.'));
+  else {
+    const ol = el('ol', 'fr-list');
+    ol.append(...friends.map(f => frRow(f, [['Race', 'primary', () => openChallengeForm(f.name)]],
+      `${seenText(f)} · Best ${f.endless.toLocaleString()}${f.blitz ? ' · Blitz ' + f.blitz.toLocaleString() : ''}`)));
+    box.append(ol);
+  }
+  if (outgoing.length) {
+    box.append(el('h3', null, 'Sent'));
+    const ol = el('ol', 'fr-list');
+    ol.append(...outgoing.map(r => frRow(r, [['Cancel', '', () => frAct('remove', r.name)]], `Waiting since ${ago(r.at)} ago`)));
+    box.append(ol);
+  }
+}
+$('frForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const n = $('frName').value.trim(); if (!n) return;
+  if (frBusy) return; frBusy = true; $('frErr').textContent = '';
+  try {
+    const r = await online.friends.request(n); $('frName').value = '';
+    toast(r.status === 'friends' ? `You and ${n} are now friends` : `Friend request sent to ${n}`, 'mint'); sfx.click();
+    await refreshFriends();
+  } catch (err) { $('frErr').textContent = err.message || 'Could not send that request.'; }
+  finally { frBusy = false; }
+});
+$('frSignup').onclick = () => openRegister('A FREE account lets you add friends and saves your progress.', false);
+
+// Friends leaderboard: you + your friends, by Endless best.
+function friendsBoardRows() {
+  if (!frData) return null;
+  const me = online.auth.user;
+  const rows = frData.friends.map(f => ({ id: f.id, name: f.name, score: f.endless, blitz: f.blitz, online: f.online, club: f.club || '' }));
+  rows.push({ id: me.id, name: me.name, score: online.myBest('all'), blitz: online.myBest('blitz'), club: clubMine ? clubMine.tag : '' });
+  return rows.sort((a, b) => b.score - a.score);
+}
+
+// ---------- clubs ----------
+let clubMine, clubTop = null, clubQuery = '', clubBusy = false, clubPeek = null, clubPoll = null, clubTabOpen = false;
+async function refreshClub(full = true) {
+  if (!online || !online.clubs) return;
+  try {
+    if (myId()) {
+      const prev = clubMine;
+      clubMine = await online.clubs.mine();
+      if (prev && clubMine && prev.id === clubMine.id && clubTabOpen === false) {
+        const before = new Set((prev.wall || []).map(m => m.id));
+        const fresh = (clubMine.wall || []).filter(m => !before.has(m.id) && m.from && m.from !== myId());
+        if (fresh.length) toast(`💬 ${fresh[fresh.length - 1].name} in ${clubMine.tag}: ${fresh[fresh.length - 1].text.slice(0, 60)}`, '', { social: true });
+      }
+    } else clubMine = null;
+    if (full && !clubMine) clubTop = await online.clubs.top(clubQuery);
+  } catch (e) {}
+  renderClub();
+}
+async function clubAct(fn, okMsg) {
+  if (clubBusy) return; clubBusy = true;
+  const err = $('clErr'); if (err) err.textContent = '';
+  try { const r = await fn(); if (okMsg) toast(okMsg, 'mint'); sfx.click(); clubPeek = null; await refreshClub(); return r; }
+  catch (e) { const er = $('clErr'); if (er) er.textContent = e.message || 'Something went wrong.'; else toast(e.message, ''); }
+  finally { clubBusy = false; }
+}
+const ordinal = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
+function clubCard(c) {
+  const li = el('li', 'club-row');
+  const tag = el('span', 'club-badge', c.tag);
+  const who = el('span', 'who'); who.append(el('b', null, c.name), el('small', null, `${c.members}/30 members · ${c.total.toLocaleString()} pts this week${c.open ? '' : ' · invite only'}`));
+  li.append(tag, who);
+  if (myId() && c.open && c.members < 30) {
+    const b = el('button', 'btn small primary', 'Join'); b.onclick = e => { e.stopPropagation(); clubAct(() => online.clubs.join({ id: c.id }), `Welcome to ${c.name}!`); };
+    li.append(b);
+  }
+  li.tabIndex = 0; li.onclick = async () => { try { clubPeek = await online.clubs.get(c.id); renderClub(); $('tab-club').scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) {} };
+  return li;
+}
+function memberList(c) {
+  const ol = el('ol', 'fr-list club-members');
+  ol.append(...c.members.map((m, i) => {
+    const li = el('li', 'fr-row' + (m.id === myId() ? ' me' : ''));
+    const av = el('span', 'av'); const img = el('img'); img.alt = ''; img.src = avatarFor(m.name); av.append(img, dot(m));
+    const who = el('span', 'who'); const nm = el('b', null, m.name);
+    if (m.role === 'owner') nm.append(el('span', 'club-tag owner', 'Owner'));
+    if (m.id === myId()) nm.append(el('small', null, ' you'));
+    who.append(nm, el('small', null, seenText(m)));
+    const pts = el('span', 'pts', m.pts.toLocaleString());
+    li.append(el('span', 'rank', String(i + 1)), av, who, pts);
+    if (c.isOwner && m.id !== myId()) {
+      const k = el('button', 'btn small ghost', 'Remove'); k.title = `Remove ${m.name} from the club`;
+      k.onclick = e => { e.stopPropagation(); if (confirm(`Remove ${m.name} from ${c.name}?`)) clubAct(() => online.clubs.kick(m.id), `${m.name} was removed`); };
+      li.append(k);
+    }
+    li.tabIndex = 0; li.onclick = () => openPlayer(m.name);
+    return li;
+  }));
+  return ol;
+}
+function renderClub() {
+  const signedIn = !!myId(), body = $('clBody');
+  $('clGuest').hidden = signedIn;
+  body.replaceChildren();
+  const c = clubPeek || clubMine;
+  if (c) {
+    $('clTitle').textContent = c.name;
+    $('clSub').textContent = `[${c.tag}] · ${c.members.length}/${c.max} members`;
+    if (clubPeek && !clubPeek.member) {
+      const back = el('button', 'btn small ghost', '← All clubs'); back.onclick = () => { clubPeek = null; renderClub(); }; body.append(back);
+    }
+    const stats = el('dl', 'live-stats club-stats');
+    const add = (k, v) => { const d = el('div'); d.append(el('dt', null, k), el('dd', null, v)); stats.append(d); };
+    add('This week', c.total.toLocaleString()); add('Club rank', c.place ? ordinal(c.place) : '–');
+    add('Online', String(c.members.filter(m => m.online).length)); add('Last week', c.last ? c.last.total.toLocaleString() : '–');
+    body.append(stats, el('p', 'note', 'Every Endless, Daily and Blitz point members score this week counts. Totals reset every Monday.'));
+    body.append(el('h3', 'sub', 'Members'), memberList(c));
+    if (c.member) {
+      // invite
+      const inv = el('div', 'club-invite');
+      const link = `${location.origin}/#club-${c.code}`;
+      inv.append(el('span', null, 'Invite code '), el('b', 'code', c.code));
+      const cp = el('button', 'btn small', 'Share invite');
+      cp.onclick = async () => {
+        const text = `Join my Coil Rush club ${c.name} [${c.tag}]: ${link}`;
+        try { if (navigator.share) await navigator.share({ title: 'Coil Rush club', text, url: link }); else { await navigator.clipboard.writeText(link); toast('Invite link copied', 'mint'); } } catch (e) {}
+      };
+      inv.append(cp); body.append(inv);
+      // wall
+      body.append(el('h3', 'sub', 'Club chat'));
+      const wall = el('ol', 'club-wall'); wall.id = 'clWall';
+      const msgs = c.wall || [];
+      if (!msgs.length) wall.append(el('li', 'sys', 'No messages yet. Say hi to your club!'));
+      wall.append(...msgs.map(m => {
+        const li = el('li', m.sys ? 'sys' : m.from === myId() ? 'mine' : '');
+        if (m.sys) li.textContent = m.text;
+        else { li.append(el('b', null, m.name), el('span', null, m.text), el('time', null, ago(m.at))); }
+        return li;
+      }));
+      body.append(wall);
+      const f = el('form', 'find club-post'); f.noValidate = true;
+      const inp = el('input'); inp.id = 'clMsg'; inp.placeholder = 'Message your club'; inp.maxLength = 300; inp.autocomplete = 'off';
+      const send = el('button', 'btn primary', 'Send'); send.type = 'submit';
+      f.append(inp, send);
+      f.onsubmit = async e => {
+        e.preventDefault(); const t = inp.value.trim(); if (!t) return;
+        try { await online.clubs.post(t); inp.value = ''; await refreshClub(false); setTimeout(() => $('clMsg')?.focus(), 0); }
+        catch (er) { $('clErr').textContent = er.message; }
+      };
+      body.append(f, el('p', 'form-err', '')); body.lastChild.id = 'clErr';
+      requestAnimationFrame(() => { const w = $('clWall'); if (w) w.scrollTop = w.scrollHeight; });
+      // owner + leave
+      const row = el('div', 'club-foot');
+      if (c.isOwner) {
+        const t = el('button', 'btn small', c.open ? 'Make invite-only' : 'Open to everyone');
+        t.onclick = () => clubAct(() => online.clubs.settings(!c.open), c.open ? 'Only players with the code can join now' : 'Anyone can join now');
+        row.append(t);
+      }
+      const lv = el('button', 'btn small ghost', 'Leave club');
+      lv.onclick = () => { if (confirm(c.isOwner && c.members.length > 1 ? `Leave ${c.name}? Ownership passes to the longest-serving member.` : c.members.length === 1 ? `Leave ${c.name}? You're the last member, so the club will close.` : `Leave ${c.name}?`)) clubAct(() => online.clubs.leave(), `You left ${c.name}`); };
+      row.append(lv); body.append(row);
+    } else if (signedIn && !clubMine) {
+      if (c.open && c.members.length < c.max) { const j = el('button', 'btn primary', `Join ${c.name}`); j.onclick = () => clubAct(() => online.clubs.join({ id: c.id }), `Welcome to ${c.name}!`); body.append(j); }
+      else body.append(el('p', 'note', c.open ? 'This club is full.' : 'This club is invite-only. Ask a member for the code.'));
+      body.append(el('p', 'form-err', '')); body.lastChild.id = 'clErr';
+    }
+    return;
+  }
+  $('clTitle').textContent = 'Clubs'; $('clSub').textContent = '';
+  if (signedIn) {
+    const intro = el('p', 'note', 'Team up with up to 30 players. Every point you score adds to your club\'s weekly total.');
+    // create
+    const cf = el('form', 'club-create'); cf.noValidate = true;
+    const nm = el('input'); nm.placeholder = 'Club name'; nm.maxLength = 24; nm.autocomplete = 'off'; nm.id = 'clName';
+    const tg = el('input'); tg.placeholder = 'TAG'; tg.maxLength = 4; tg.autocomplete = 'off'; tg.id = 'clTag'; tg.className = 'tag-in';
+    tg.oninput = () => { tg.value = tg.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); };
+    const cb = el('button', 'btn primary', 'Create'); cb.type = 'submit';
+    cf.append(nm, tg, cb);
+    cf.onsubmit = e => { e.preventDefault(); clubAct(() => online.clubs.create(nm.value.trim(), tg.value.trim()), 'Club created! Share your invite code.'); };
+    // join by code
+    const jf = el('form', 'find'); jf.noValidate = true;
+    const code = el('input'); code.placeholder = 'Have an invite code?'; code.maxLength = 6; code.autocomplete = 'off'; code.id = 'clCode';
+    code.oninput = () => { code.value = code.value.toUpperCase(); };
+    const jb = el('button', 'btn', 'Join'); jb.type = 'submit'; jf.append(code, jb);
+    jf.onsubmit = e => { e.preventDefault(); if (code.value.trim()) clubAct(() => online.clubs.join({ code: code.value.trim() }), 'You joined the club!'); };
+    const err = el('p', 'form-err'); err.id = 'clErr';
+    body.append(intro, el('h3', 'sub', 'Start a club'), cf, el('h3', 'sub', 'Join with a code'), jf, err);
+  }
+  // top clubs + search
+  const head = el('div', 'club-head'); head.append(el('h3', 'sub', 'Top clubs this week'));
+  const sf = el('form', 'find small'); sf.noValidate = true;
+  const q = el('input'); q.placeholder = 'Search clubs'; q.value = clubQuery; q.maxLength = 24;
+  sf.append(q); sf.onsubmit = async e => { e.preventDefault(); clubQuery = q.value.trim(); clubTop = null; renderClub(); clubTop = await online.clubs.top(clubQuery).catch(() => []); renderClub(); };
+  head.append(sf); body.append(head);
+  if (!clubTop) body.append(el('p', 'ch-empty', 'Loading clubs…'));
+  else if (!clubTop.length) body.append(el('p', 'ch-empty', clubQuery ? 'No clubs match that search.' : 'No clubs yet. Start the first one!'));
+  else { const ol = el('ol', 'fr-list clubs'); ol.append(...clubTop.map(clubCard)); body.append(ol); }
+}
+$('clSignup').onclick = () => openRegister('A FREE account lets you join a club and saves your progress.', false);
+function openClubHash() {
+  if (!online || !online.clubs) return false;
+  const tab = n => { document.querySelector(`.tabs [data-tab="${n}"]`)?.click(); $('tab-' + n).scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  if (location.hash === '#friends') { history.replaceState(null, '', location.pathname + location.search); tab('friends'); return true; }
+  if (location.hash === '#club') { history.replaceState(null, '', location.pathname + location.search); tab('club'); return true; }
+  const m = location.hash.match(/^#club-([A-Za-z0-9]{6})$/);
+  if (!m) return false;
+  history.replaceState(null, '', location.pathname + location.search);
+  tab('club');
+  const code = m[1].toUpperCase();
+  if (!myId()) { toast('Create a FREE account to join this club', 'gold'); openRegister('Create a FREE account to join the club you were invited to.', false); pendingClubCode = code; return true; }
+  if (clubMine) { toast(`You're already in ${clubMine.name}. Leave it first to join another club.`); return true; }
+  clubAct(() => online.clubs.join({ code }), 'You joined the club!');
+  return true;
+}
+let pendingClubCode = null;
+function startClubPoll() {
+  clearInterval(clubPoll);
+  clubPoll = setInterval(() => { if (!document.hidden && myId()) refreshClub(false); }, clubTabOpen ? 8000 : 45000);
+}
+
 initOnline().then(async api => {
   onlineChecked = true;
   online = api;
@@ -1801,6 +2119,12 @@ initOnline().then(async api => {
   else if (api.pendingClaim && !(api.auth && api.auth.user)) api.claimPaid().then(paid => { if (paid) toast('You have Plus waiting. Create your FREE account to claim it.', 'gold'); });
   if (api.auth) {
     $('tabBtn-live').hidden = false; $('lbLevels').hidden = false; $('tabBtn-challenges').hidden = false;
+    if (api.friends) {
+      $('tabBtn-friends').hidden = false; $('tabBtn-club').hidden = false; $('lbFriends').hidden = !api.auth.user;
+      refreshFriends(); slowWhenHidden(refreshFriends, 45000);
+      refreshClub(); startClubPoll();
+      openClubHash(); addEventListener('hashchange', openClubHash);
+    }
     refreshChallenges(); slowWhenHidden(refreshChallenges, 20000);
     $('chatBtn').hidden = false; refreshInbox(); slowWhenHidden(refreshInbox, 20000);
     refreshNotes(); slowWhenHidden(refreshNotes, 30000);
