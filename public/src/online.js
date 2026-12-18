@@ -321,7 +321,28 @@ async function initNetlify() {
       if (!mine) return 0;
       if (which === 'daily') return mine.dailyDay === dayKey() ? safeNum(mine.daily) : 0;
       if (which === 'levels') return safeNum(mine.stars);
+      if (which === 'blitz') return safeNum(mine.blitz);
       return safeNum(mine.endless);
+    },
+
+    // ---- friends ----
+    friends: {
+      list: () => call('friends'),
+      request: name => call('friends/request', { method: 'POST', body: { name } }),
+      accept: name => call('friends/accept', { method: 'POST', body: { name } }),
+      remove: name => call('friends/remove', { method: 'POST', body: { name } }),
+    },
+    // ---- clubs ----
+    clubs: {
+      mine: since => call('club' + (since ? '?since=' + since : '')).then(r => r.club),
+      get: id => call('club?id=' + encodeURIComponent(id)).then(r => r.club),
+      top: q => call('clubs/top' + (q ? '?q=' + encodeURIComponent(q) : '')).then(r => r.clubs),
+      create: (name, tag) => call('clubs/create', { method: 'POST', body: { name, tag } }).then(r => r.club),
+      join: by => call('clubs/join', { method: 'POST', body: by }).then(r => r.club),
+      leave: () => call('clubs/leave', { method: 'POST', body: {} }),
+      kick: id => call('clubs/kick', { method: 'POST', body: { id } }),
+      settings: open => call('clubs/settings', { method: 'POST', body: { open } }).then(r => r.club),
+      post: text => call('clubs/post', { method: 'POST', body: { text } }),
     },
 
     watchBoards(cb) { boardFns.push(cb); refreshBoards(); everyVisible(refreshBoards, 20000); },
@@ -350,10 +371,10 @@ async function initNetlify() {
   };
 
   async function refreshBoards() {
-    for (const [which, board] of [['daily', 'daily'], ['all', 'endless'], ['levels', 'levels']]) {
+    for (const [which, board] of [['daily', 'daily'], ['all', 'endless'], ['blitz', 'blitz'], ['levels', 'levels']]) {
       try {
         const r = await call('leaderboard?board=' + board);
-        const rows = r.rows.map(x => { names.set(x.id, x.name); return { id: x.id, score: safeNum(x.score), level: safeNum(x.rank), cleared: safeNum(x.cleared), name: x.name, plus: !!x.plus }; });
+        const rows = r.rows.map(x => { names.set(x.id, x.name); return { id: x.id, score: safeNum(x.score), level: safeNum(x.rank), cleared: safeNum(x.cleared), name: x.name, plus: !!x.plus, club: x.club || '' }; });
         boardFns.forEach(fn => fn(which, { state: 'ready', rows }));
       } catch (e) { boardFns.forEach(fn => fn(which, { state: 'error', rows: null })); }
     }

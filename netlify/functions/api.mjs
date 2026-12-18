@@ -185,13 +185,14 @@ async function submitScore(req) {
   if (!s) return fail(401, 'Sign in to save scores.');
   const b = await body(req, 4000);
   const mode = b.mode;
-  if (!['endless', 'daily', 'levels'].includes(mode)) return fail(400, 'Unknown mode.');
+  if (!['endless', 'daily', 'levels', 'blitz'].includes(mode)) return fail(400, 'Unknown mode.');
   const now = Date.now();
   const rank = int(b.rank, 999), skin = typeof b.skin === 'string' ? b.skin.slice(0, 16) : 'ember';
   const day = today();
   const score = int(b.score, 5_000_000), seconds = int(b.seconds, 86_400);
   // Plausibility: even a perfect Fever run can't earn more than this per second.
   if (mode !== 'levels' && score > 80 + seconds * 400) return fail(422, 'That score could not be verified.');
+  if (mode === 'blitz' && seconds > 600) return fail(422, 'That score could not be verified.');
 
   const plus = await hasPlus(s.id, s.name);
   let tooFast = false, newMilestones = [];
@@ -202,6 +203,7 @@ async function submitScore(req) {
     prevBest.endless = d.endless || 0; prevBest.daily = d.daily || 0;
     if (mode === 'levels') { d.stars = Math.max(d.stars || 0, int(b.stars, 45)); d.cleared = Math.max(d.cleared || 0, int(b.cleared, 15)); }
     else if (mode === 'endless') d.endless = Math.max(d.endless || 0, score);
+    else if (mode === 'blitz') d.blitz = Math.max(d.blitz || 0, score);
     else { if (d.dailyDay !== day) { d.dailyDay = day; d.daily = 0; } d.daily = Math.max(d.daily || 0, score); }
     if (mode !== 'levels') {
       // Players from before milestones existed: start from their best score, so old achievements aren't announced as new.
@@ -214,17 +216,20 @@ async function submitScore(req) {
   }, { id: s.id, name: s.name, endless: 0, daily: 0, dailyDay: '', stars: 0, cleared: 0, runs: 0, lastAt: 0 });
   if (tooFast) return fail(429, 'Scores are coming in too fast.');
 
+  const myClub = await store('clubs').get('u/' + s.id, { type: 'json' });
+  const club = myClub ? myClub.tag : undefined;
   let place = null, best = 0;
   if (mode === 'levels') {
     best = doc.stars;
-    place = await upsertBoard('levels', { id: s.id, name: s.name, score: doc.stars, cleared: doc.cleared, rank, skin, plus, at: now },
+    place = await upsertBoard('levels', { id: s.id, name: s.name, score: doc.stars, cleared: doc.cleared, rank, skin, plus, club, at: now },
       (n, o) => n.score > o.score || (n.score === o.score && n.cleared > o.cleared));
     if (b.won && Number.isFinite(b.level)) await pushFeed({ id: s.id, name: s.name, mode, level: int(b.level, 15), stars: int(b.levelStars, 3), at: now });
   } else {
-    best = mode === 'endless' ? doc.endless : doc.daily;
-    const key = mode === 'endless' ? 'endless' : 'daily-' + day;
-    place = await upsertBoard(key, { id: s.id, name: s.name, score: best, rank, skin, plus, at: now }, (n, o) => n.score > o.score);
+    best = mode === 'endless' ? doc.endless : mode === 'blitz' ? doc.blitz : doc.daily;
+    const key = mode === 'endless' ? 'endless' : mode === 'blitz' ? 'blitz' : 'daily-' + day;
+    place = await upsertBoard(key, { id: s.id, name: s.name, score: best, rank, skin, plus, club, at: now }, (n, o) => n.score > o.score || n.club !== o.club);
     if (score > 0) await pushFeed({ id: s.id, name: s.name, mode, score, at: now });
+    if (myClub && score > 0) await clubCredit(myClub.club, s.id, score).catch(e => console.warn('[clubs] credit', e && e.message));
   }
   // First time this player ever crossed a milestone: announce the highest one.
   let milestone = null;
@@ -236,7 +241,7 @@ async function submitScore(req) {
   }
   // "Better than X% of today's runs": a per-day histogram in 50-point bins.
   let percentile = null, runsToday = 0;
-  if (mode !== 'levels') {
+  if (mode === 'endless' || mode === 'daily') {
     const bin = Math.min(100, Math.floor(score / 50));
     const h = await mutate('meta', 'hist-' + day, d => { const bins = d.bins || new Array(101).fill(0); bins[bin]++; return { bins, total: (d.total || 0) + 1 }; }, {});
     runsToday = h.total;
@@ -249,9 +254,9 @@ async function submitScore(req) {
 async function leaderboard(url) {
   const board = url.searchParams.get('board') || 'endless';
   const day = today();
-  const key = board === 'daily' ? 'daily-' + day : board === 'levels' ? 'levels' : 'endless';
+  const key = board === 'daily' ? 'daily-' + day : board === 'levels' ? 'levels' : board === 'blitz' ? 'blitz' : 'endless';
   const rows = (await store('boards').get(key, { type: 'json' })) || [];
-  return json({ board, day, rows: rows.map(({ id, name, score, cleared, rank, skin, plus }) => ({ id, name, score, cleared: cleared || 0, rank, skin, plus: !!plus })) });
+  return json({ board, day, rows: rows.map(({ id, name, score, cleared, rank, skin, plus, club }) => ({ id, name, score, cleared: cleared || 0, rank, skin, plus: !!plus, club: club || null })) });
 }
 
 async function feed() {
@@ -262,7 +267,7 @@ async function feed() {
   return json({ events: events || [], champions: await champions(), community: await community(), stats: { players: stats?.players || 0, runs: stats?.runs || 0, runsToday: todayStats?.runs || 0 } });
 }
 
-async function player(url) {
+async function player(req, url) {
   const name = url.searchParams.get('name') || '';
   if (!NAME_RE.test(name)) return fail(404, 'No player with that name.');
   const user = await store('users').get('name/' + name.toLowerCase(), { type: 'json' });
@@ -270,7 +275,14 @@ async function player(url) {
   const d = (await store('scores').get(user.id, { type: 'json' })) || {};
   const champ = await champions();
   const crowns = Object.entries(champ).filter(([, id]) => id === user.id).map(([k]) => k);
+  const [membership, viewer] = await Promise.all([store('clubs').get('u/' + user.id, { type: 'json' }), session(req)]);
+  let friend = null;
+  if (viewer && viewer.id !== user.id) {
+    const f = (await store('social').get('f/' + viewer.id, { type: 'json' })) || {};
+    friend = f.friends && f.friends[user.id] ? 'friends' : f.in && f.in[user.id] ? 'incoming' : f.out && f.out[user.id] ? 'outgoing' : 'none';
+  }
   return json({
+    friend, club: membership ? { id: membership.club, tag: membership.tag, name: membership.name || '' } : null, blitz: d.blitz || 0,
     crowns, challengeWins: d.challengeWins || 0, id: user.id,
     name: user.name, joined: user.createdAt, rank: d.rank || 1, skin: d.skin || 'ember', runs: d.runs || 0,
     endless: d.endless || 0, daily: d.dailyDay === today() ? d.daily || 0 : 0, stars: d.stars || 0, cleared: d.cleared || 0,
@@ -287,6 +299,8 @@ async function presence(req) {
   const st = status === 'playing' ? 'playing' : 'menu';
   const pres = store('presence'), bucket = Math.floor(Date.now() / 60e3);
   await pres.setJSON(`${bucket}/${cid}~${st}`, { t: Date.now() });
+  const who = await session(req);
+  if (who) await store('seen').setJSON(who.id, { t: Date.now(), st });
   const [cur, prev] = await Promise.all([pres.list({ prefix: `${bucket}/` }), pres.list({ prefix: `${bucket - 1}/` })]);
   const seen = new Map();
   for (const { key } of [...prev.blobs, ...cur.blobs]) {
@@ -894,9 +908,9 @@ async function chatReport(req) {
 // Current #1s, for crowns.
 async function champions() {
   const b = store('boards');
-  const [e, l, d] = await Promise.all([b.get('endless', { type: 'json' }), b.get('levels', { type: 'json' }), b.get('daily-' + today(), { type: 'json' })]);
+  const [e, l, d, z] = await Promise.all([b.get('endless', { type: 'json' }), b.get('levels', { type: 'json' }), b.get('daily-' + today(), { type: 'json' }), b.get('blitz', { type: 'json' })]);
   const top = rows => (rows && rows[0] ? rows[0].id : null);
-  return { endless: top(e), levels: top(l), daily: top(d) };
+  return { endless: top(e), levels: top(l), daily: top(d), blitz: top(z) };
 }
 
 // Crash reports from players' browsers. They show up in Netlify → Logs → Functions → api.
@@ -908,6 +922,307 @@ async function clientLog(req) {
     state: clip(b.state, 20), mode: clip(b.mode, 20), ua: clip(req.headers.get('user-agent'), 200), at: new Date().toISOString(),
   }));
   return json({ ok: true });
+}
+
+// ---------- friends ----------
+// One doc per player in the "social" store: f/<id> = { friends: {id: {name, since}}, in: {id: {name, at}}, out: {id: {name, at}} }.
+// Both sides of a friendship are written; each write is a safe conditional update.
+const MAX_FRIENDS = 200, MAX_PENDING = 50;
+const emptySocial = () => ({ friends: {}, in: {}, out: {} });
+const ONLINE_MS = 75e3;
+async function lastSeen(ids) {
+  const seen = store('seen');
+  const rows = await Promise.all(ids.map(id => seen.get(id, { type: 'json' }).catch(() => null)));
+  return Object.fromEntries(ids.map((id, i) => [id, rows[i]]));
+}
+function seenInfo(r, now = Date.now()) {
+  if (!r) return { online: false, playing: false, seenAt: 0 };
+  const on = now - r.t < ONLINE_MS;
+  return { online: on, playing: on && r.st === 'playing', seenAt: r.t };
+}
+
+async function friendsList(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in to see your friends.');
+  const f = { ...emptySocial(), ...((await store('social').get('f/' + s.id, { type: 'json' })) || {}) };
+  const ids = Object.keys(f.friends);
+  const [scores, seen, clubs] = await Promise.all([
+    Promise.all(ids.map(id => store('scores').get(id, { type: 'json' }).catch(() => null))),
+    lastSeen(ids),
+    Promise.all(ids.map(id => store('clubs').get('u/' + id, { type: 'json' }).catch(() => null))),
+  ]);
+  const day = today(), now = Date.now();
+  const friends = ids.map((id, i) => {
+    const d = scores[i] || {};
+    return { id, name: f.friends[id].name, since: f.friends[id].since, ...seenInfo(seen[id], now),
+      endless: d.endless || 0, daily: d.dailyDay === day ? d.daily || 0 : 0, blitz: d.blitz || 0, rank: d.rank || 1, club: clubs[i] ? clubs[i].tag : null };
+  }).sort((a, b) => (b.online - a.online) || (b.seenAt - a.seenAt));
+  const list = o => Object.entries(o).map(([id, v]) => ({ id, name: v.name, at: v.at })).sort((a, b) => b.at - a.at);
+  return json({ friends, incoming: list(f.in), outgoing: list(f.out) });
+}
+
+async function friendRequest(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in to add friends.');
+  const { name } = await body(req, 500);
+  const to = await userByName(name);
+  if (!to) return fail(404, 'No player with that name.');
+  if (to.id === s.id) return fail(400, "You can't add yourself.");
+  if ((await blockedBy(to.id)).includes(s.id)) return fail(403, "You can't add this player.");
+  const now = Date.now();
+  let result = null, err = null;
+  await mutate('social', 'f/' + s.id, f => {
+    f = { ...emptySocial(), ...f };
+    if (f.friends[to.id]) { result = 'friends'; return undefined; }
+    if (f.in[to.id]) { delete f.in[to.id]; f.friends[to.id] = { name: to.name, since: now }; result = 'accepted'; return f; }
+    if (f.out[to.id]) { result = 'pending'; return undefined; }
+    if (Object.keys(f.friends).length >= MAX_FRIENDS) { err = `You can have up to ${MAX_FRIENDS} friends.`; return undefined; }
+    if (Object.keys(f.out).length >= MAX_PENDING) { err = 'You have too many requests waiting. Cancel some first.'; return undefined; }
+    f.out[to.id] = { name: to.name, at: now }; result = 'sent'; return f;
+  }, emptySocial());
+  if (err) return fail(400, err);
+  if (result === 'friends' || result === 'pending') return json({ status: result === 'friends' ? 'friends' : 'outgoing' });
+  await mutate('social', 'f/' + to.id, f => {
+    f = { ...emptySocial(), ...f };
+    if (result === 'accepted') { delete f.out[s.id]; f.friends[s.id] = { name: s.name, since: now }; }
+    else { if (f.friends[s.id]) return undefined; f.in[s.id] = { name: s.name, at: now }; }
+    return f;
+  }, emptySocial());
+  if (result === 'accepted') await notify(to.id, { title: 'New friend', body: `${s.name} accepted your friend request.`, url: '/#friends', tag: 'fr-' + s.id }, { kind: 'friend' });
+  else await notify(to.id, { title: 'Friend request', body: `${s.name} wants to be friends.`, url: '/#friends', tag: 'fr-' + s.id }, { kind: 'friend' });
+  return json({ status: result === 'accepted' ? 'friends' : 'outgoing' });
+}
+
+async function friendAccept(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in first.');
+  const { name } = await body(req, 500);
+  const other = await userByName(name);
+  if (!other) return fail(404, 'No player with that name.');
+  const now = Date.now();
+  let ok = false;
+  await mutate('social', 'f/' + s.id, f => {
+    f = { ...emptySocial(), ...f };
+    if (!f.in[other.id]) { ok = !!f.friends[other.id]; return undefined; }
+    if (Object.keys(f.friends).length >= MAX_FRIENDS) return undefined;
+    delete f.in[other.id]; f.friends[other.id] = { name: other.name, since: now }; ok = true; return f;
+  }, emptySocial());
+  if (!ok) return fail(404, 'That friend request is no longer waiting.');
+  await mutate('social', 'f/' + other.id, f => { f = { ...emptySocial(), ...f }; delete f.out[s.id]; f.friends[s.id] = { name: s.name, since: now }; return f; }, emptySocial());
+  await notify(other.id, { title: 'New friend', body: `${s.name} accepted your friend request.`, url: '/#friends', tag: 'fr-' + s.id }, { kind: 'friend' });
+  return json({ status: 'friends' });
+}
+
+// Unfriend, decline an incoming request, or cancel an outgoing one.
+async function friendRemove(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in first.');
+  const { name } = await body(req, 500);
+  const other = await userByName(name);
+  if (!other) return fail(404, 'No player with that name.');
+  const drop = id => f => { f = { ...emptySocial(), ...f }; if (!f.friends[id] && !f.in[id] && !f.out[id]) return undefined; delete f.friends[id]; delete f.in[id]; delete f.out[id]; return f; };
+  await mutate('social', 'f/' + s.id, drop(other.id), emptySocial());
+  await mutate('social', 'f/' + other.id, drop(s.id), emptySocial());
+  return json({ status: 'none' });
+}
+
+// ---------- clubs ----------
+// clubs store: c/<id> club doc, u/<userId> membership {club, tag, name}, name/<lower> and code/<CODE> lookups,
+// index = small summary list of every club (for the weekly club board and search).
+const CLUB_MAX = 30, CLUB_WALL = 100;
+const CLUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _'.-]{1,22}[A-Za-z0-9.!]$/;
+const CLUB_TAG_RE = /^[A-Z0-9]{2,4}$/;
+const CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const newCode = () => Array.from(randomBytes(6), b => CODE_ABC[b % CODE_ABC.length]).join('');
+function rollWeek(c, wk = weekKey()) {
+  if (c.week !== wk) { if (c.week) c.last = { week: c.week, total: c.total || 0 }; c.week = wk; c.pts = {}; c.total = 0; }
+  return c;
+}
+const summary = c => ({ id: c.id, name: c.name, tag: c.tag, open: c.open !== false, members: Object.keys(c.members).length, week: c.week, total: c.total || 0 });
+async function indexPut(c) { await mutate('clubs', 'index', list => [summary(c), ...list.filter(x => x.id !== c.id)].slice(0, 500), []); }
+async function indexDrop(id) { await mutate('clubs', 'index', list => list.filter(x => x.id !== id), []); }
+async function myMembership(uid) { return store('clubs').get('u/' + uid, { type: 'json' }); }
+
+async function clubCredit(clubId, uid, score) {
+  const c = await mutate('clubs', 'c/' + clubId, c => {
+    if (!c || !c.members[uid]) return undefined;
+    rollWeek(c); c.pts[uid] = (c.pts[uid] || 0) + score; c.total = (c.total || 0) + score; return c;
+  });
+  if (c && c.members[uid]) await indexPut(c);
+}
+
+async function clubCreate(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in to start a club.');
+  const b = await body(req, 1000);
+  const name = String(b.name || '').trim().replace(/\s+/g, ' ');
+  const tag = String(b.tag || '').trim().toUpperCase();
+  if (!CLUB_NAME_RE.test(name)) return fail(400, 'Club names are 3–24 letters or numbers (spaces are fine).');
+  if (!CLUB_TAG_RE.test(tag)) return fail(400, 'Tags are 2–4 letters or numbers, like CR or SNEK.');
+  if (await myMembership(s.id)) return fail(409, 'Leave your current club first.');
+  const id = randomBytes(8).toString('base64url'), clubs = store('clubs');
+  const taken = await clubs.setJSON('name/' + name.toLowerCase(), { id }, { onlyIfNew: true });
+  if (!taken.modified) return fail(409, 'That club name is taken. Try another one.');
+  let code = newCode();
+  for (let i = 0; i < 5; i++) { const r = await clubs.setJSON('code/' + code, { id }, { onlyIfNew: true }); if (r.modified) break; code = newCode(); }
+  const now = Date.now();
+  const c = rollWeek({ id, name, tag, code, open: b.open !== false, owner: s.id, createdAt: now, members: { [s.id]: { name: s.name, joinedAt: now, role: 'owner' } }, pts: {}, total: 0,
+    wall: [{ id: randomBytes(6).toString('base64url'), sys: true, text: `${s.name} started ${name}.`, at: now }] });
+  const res = await mutate('clubs', 'u/' + s.id, u => (u ? undefined : { club: id, tag, name }));
+  if (res.club !== id) { await Promise.all([clubs.delete('name/' + name.toLowerCase()), clubs.delete('code/' + code)]); return fail(409, 'Leave your current club first.'); }
+  await clubs.setJSON('c/' + id, c);
+  await indexPut(c);
+  return json({ club: await clubView(c, s.id) }, 201);
+}
+
+async function clubJoin(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in to join a club.');
+  const b = await body(req, 500);
+  const clubs = store('clubs');
+  let id = typeof b.id === 'string' ? b.id : null, byCode = false;
+  if (b.code) { const r = await clubs.get('code/' + String(b.code).trim().toUpperCase(), { type: 'json' }); if (!r) return fail(404, 'That invite code does not match any club.'); id = r.id; byCode = true; }
+  if (!id || !/^[A-Za-z0-9_-]{6,20}$/.test(id)) return fail(404, 'Club not found.');
+  if (await myMembership(s.id)) return fail(409, 'Leave your current club first.');
+  let err = null;
+  const now = Date.now();
+  const c = await mutate('clubs', 'c/' + id, c => {
+    if (!c) { err = [404, 'Club not found.']; return undefined; }
+    if (c.members[s.id]) return undefined;
+    if (!byCode && c.open === false) { err = [403, 'This club is invite-only. Ask a member for the code.']; return undefined; }
+    if (Object.keys(c.members).length >= CLUB_MAX) { err = [409, `This club is full (${CLUB_MAX} members).`]; return undefined; }
+    err = null; rollWeek(c);
+    c.members[s.id] = { name: s.name, joinedAt: now, role: 'member' };
+    c.wall = [...(c.wall || []), { id: randomBytes(6).toString('base64url'), sys: true, text: `${s.name} joined the club.`, at: now }].slice(-CLUB_WALL);
+    return c;
+  });
+  if (err) return fail(err[0], err[1]);
+  const u = await mutate('clubs', 'u/' + s.id, u => (u ? undefined : { club: id, tag: c.tag, name: c.name }));
+  if (u.club !== id) {   // joined another club in the meantime: undo
+    await mutate('clubs', 'c/' + id, c => { if (!c || !c.members[s.id]) return undefined; delete c.members[s.id]; return c; });
+    return fail(409, 'Leave your current club first.');
+  }
+  await indexPut(c);
+  if (c.owner !== s.id) await notify(c.owner, { title: c.name, body: `${s.name} joined your club.`, url: '/#club', tag: 'club-' + id }, { kind: 'club' });
+  return json({ club: await clubView(c, s.id) });
+}
+
+async function removeMember(id, uid, sysText) {
+  const clubs = store('clubs');
+  let deleted = null;
+  const c = await mutate('clubs', 'c/' + id, c => {
+    if (!c || !c.members[uid]) return undefined;
+    delete c.members[uid]; if (c.pts) delete c.pts[uid];
+    const left = Object.entries(c.members);
+    if (!left.length) { deleted = c; return undefined; }
+    if (c.owner === uid) { const [nid, m] = left.sort((a, b) => a[1].joinedAt - b[1].joinedAt)[0]; c.owner = nid; m.role = 'owner'; }
+    c.wall = [...(c.wall || []), { id: randomBytes(6).toString('base64url'), sys: true, text: sysText, at: Date.now() }].slice(-CLUB_WALL);
+    return c;
+  });
+  await clubs.delete('u/' + uid);
+  if (deleted) {
+    await Promise.all([clubs.delete('c/' + id), clubs.delete('name/' + deleted.name.toLowerCase()), clubs.delete('code/' + deleted.code), indexDrop(id)]);
+    return null;
+  }
+  if (c) await indexPut(c);
+  return c;
+}
+
+async function clubLeave(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in first.');
+  const m = await myMembership(s.id);
+  if (!m) return json({ ok: true });
+  await removeMember(m.club, s.id, `${s.name} left the club.`);
+  return json({ ok: true });
+}
+
+async function clubKick(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in first.');
+  const { id: uid } = await body(req, 500);
+  const m = await myMembership(s.id);
+  if (!m) return fail(404, 'You are not in a club.');
+  const c = await store('clubs').get('c/' + m.club, { type: 'json' });
+  if (!c || c.owner !== s.id) return fail(403, 'Only the club owner can remove members.');
+  if (typeof uid !== 'string' || !c.members[uid] || uid === s.id) return fail(400, 'Pick a member to remove.');
+  await removeMember(m.club, uid, `${c.members[uid].name} was removed from the club.`);
+  return json({ ok: true });
+}
+
+async function clubSettings(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in first.');
+  const b = await body(req, 500);
+  const m = await myMembership(s.id);
+  if (!m) return fail(404, 'You are not in a club.');
+  let err = null;
+  const c = await mutate('clubs', 'c/' + m.club, c => {
+    if (!c || c.owner !== s.id) { err = 'Only the club owner can change settings.'; return undefined; }
+    err = null; c.open = !!b.open; return c;
+  });
+  if (err) return fail(403, err);
+  await indexPut(c);
+  return json({ club: await clubView(c, s.id) });
+}
+
+async function clubPost(req) {
+  const s = await session(req);
+  if (!s) return fail(401, 'Sign in first.');
+  const b = await body(req, 3000);
+  const text = String(b.text || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  if (!text) return fail(400, 'Type a message first.');
+  if (text.length > MAX_MSG) return fail(400, `Messages can be up to ${MAX_MSG} characters.`);
+  const m = await myMembership(s.id);
+  if (!m) return fail(404, 'You are not in a club.');
+  const now = Date.now(), msg = { id: randomBytes(6).toString('base64url'), from: s.id, name: s.name, text, at: now };
+  let limited = null;
+  await mutate('clubs', 'c/' + m.club, c => {
+    if (!c || !c.members[s.id]) { limited = 'You are not in this club.'; return undefined; }
+    const mine = (c.wall || []).filter(x => x.from === s.id);
+    const last = mine[mine.length - 1];
+    if (last && now - last.at < 800) { limited = 'Slow down a little.'; return undefined; }
+    if (mine.filter(x => now - x.at < 60e3).length >= 15) { limited = 'You are posting too fast. Wait a minute.'; return undefined; }
+    limited = null; c.wall = [...(c.wall || []), msg].slice(-CLUB_WALL); return c;
+  });
+  if (limited) return fail(429, limited);
+  return json({ message: msg });
+}
+
+// What a player sees of a club. Members get the invite code and the wall.
+async function clubView(c, viewerId) {
+  rollWeek(c);
+  const ids = Object.keys(c.members), seen = await lastSeen(ids), now = Date.now();
+  const member = !!(viewerId && c.members[viewerId]);
+  const members = ids.map(id => ({ id, name: c.members[id].name, role: c.members[id].role, joinedAt: c.members[id].joinedAt, pts: (c.pts || {})[id] || 0, ...seenInfo(seen[id], now) }))
+    .sort((a, b) => b.pts - a.pts || a.joinedAt - b.joinedAt);
+  const list = await store('clubs').get('index', { type: 'json' }) || [];
+  const wk = weekKey(), ranked = list.map(x => (x.week === wk ? x.total : 0)).filter(t => t > (c.total || 0)).length + 1;
+  return { id: c.id, name: c.name, tag: c.tag, open: c.open !== false, owner: c.owner, createdAt: c.createdAt, week: c.week, total: c.total || 0,
+    last: c.last || null, place: c.total ? ranked : null, members, max: CLUB_MAX, member, isOwner: c.owner === viewerId,
+    ...(member ? { code: c.code, wall: (c.wall || []).slice(-60) } : {}) };
+}
+
+async function clubGet(req, url) {
+  const s = await session(req);
+  let id = url.searchParams.get('id');
+  if (!id) { if (!s) return fail(401, 'Sign in first.'); const m = await myMembership(s.id); if (!m) return json({ club: null }); id = m.club; }
+  if (!/^[A-Za-z0-9_-]{6,20}$/.test(id)) return fail(404, 'Club not found.');
+  const c = await store('clubs').get('c/' + id, { type: 'json' });
+  if (!c) { if (s && !url.searchParams.get('id')) await store('clubs').delete('u/' + s.id); return url.searchParams.get('id') ? fail(404, 'Club not found.') : json({ club: null }); }
+  const since = Number(url.searchParams.get('since')) || 0;
+  const view = await clubView(c, s && s.id);
+  if (since && view.wall) view.wall = view.wall.filter(m => m.at > since);
+  return json({ club: view });
+}
+
+async function clubsTop(url) {
+  const q = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 24);
+  const wk = weekKey(), list = (await store('clubs').get('index', { type: 'json' })) || [];
+  let rows = list.map(x => ({ ...x, total: x.week === wk ? x.total : 0 }));
+  if (q) rows = rows.filter(x => x.name.toLowerCase().includes(q) || x.tag.toLowerCase() === q);
+  rows.sort((a, b) => b.total - a.total || b.members - a.members);
+  return json({ week: wk, clubs: rows.slice(0, 50) });
 }
 
 // ---------- router ----------
@@ -925,7 +1240,7 @@ export default async (req) => {
       case 'POST score': return await submitScore(req);
       case 'GET leaderboard': return await leaderboard(url);
       case 'GET feed': return await feed();
-      case 'GET player': return await player(url);
+      case 'GET player': return await player(req, url);
       case 'POST presence': return await presence(req);
       case 'POST log': return await clientLog(req);
       case 'GET config': return await publicConfig();
@@ -951,6 +1266,18 @@ export default async (req) => {
       case 'POST challenge/decline': return await challengeAction(req, 'decline');
       case 'POST challenge/cancel': return await challengeAction(req, 'cancel');
       case 'POST challenge/result': return await challengeResult(req);
+      case 'GET friends': return await friendsList(req);
+      case 'POST friends/request': return await friendRequest(req);
+      case 'POST friends/accept': return await friendAccept(req);
+      case 'POST friends/remove': return await friendRemove(req);
+      case 'GET club': return await clubGet(req, url);
+      case 'GET clubs/top': return await clubsTop(url);
+      case 'POST clubs/create': return await clubCreate(req);
+      case 'POST clubs/join': return await clubJoin(req);
+      case 'POST clubs/leave': return await clubLeave(req);
+      case 'POST clubs/kick': return await clubKick(req);
+      case 'POST clubs/settings': return await clubSettings(req);
+      case 'POST clubs/post': return await clubPost(req);
       case 'POST claim': return await claim(req);
       case 'POST stripe-webhook': return await stripeWebhook(req);
       default: return fail(404, 'Not found.');

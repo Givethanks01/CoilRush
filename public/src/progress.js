@@ -10,7 +10,7 @@ export const SETTINGS = ['sound', 'music', 'musicVol', 'sfxVol', 'controls', 'gr
 
 export const defaultProfile = () => ({
   xp: 0, games: 0, eaten: 0,
-  best: { endless: 0, daily: 0, zen: 0 },
+  best: { endless: 0, daily: 0, zen: 0, blitz: 0 },
   dailyDay: '', dailyBest: 0,
   skin: 'ember', sound: true, music: true, musicVol: 70, sfxVol: 80, controls: 'dpad', graphics: 'auto',
   levels: { unlocked: 1, best: {}, stars: {} },
@@ -39,7 +39,7 @@ export function fromRemote(remote) {
 export function sanitize(p) {
   const num = v => (Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
   p.xp = num(p.xp); p.games = num(p.games); p.eaten = num(p.eaten); p.dailyBest = num(p.dailyBest);
-  for (const k of ['endless', 'daily', 'zen']) p.best[k] = num(p.best[k]);
+  for (const k of ['endless', 'daily', 'zen', 'blitz']) p.best[k] = num(p.best[k]);
   if (!['dpad', 'stick', 'turn'].includes(p.controls)) p.controls = 'dpad';
   if (!['auto', 'high', 'smooth'].includes(p.graphics)) p.graphics = 'auto';
   p.streak = num(p.streak);

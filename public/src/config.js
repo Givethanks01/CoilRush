@@ -1,4 +1,4 @@
-export const VERSION = '0.10.2';
+export const VERSION = '0.11.0';
 
 // Static game content: skins and their unlock levels, power-up metadata.
 export const SKINS = [
@@ -8,6 +8,8 @@ export const SKINS = [
   { id: 'citrus', name: 'Citrus',     unlock: 5,  stops: ['#fff07a', '#ff7a3d'] },
   { id: 'aurora', name: 'Aurora',     unlock: 8,  aurora: true, stops: ['#7af0cf', '#c6a2ff', '#ff8fb0'] },
   { id: 'frost',  name: 'Frost',      unlock: 12, stops: ['#ffffff', '#9fb4ff'], sparkle: true },
+  { id: 'lime',   name: 'Neon Lime',  unlock: 16, stops: ['#d6ff5c', '#2fe0a0'], sparkle: true },
+  { id: 'sunset', name: 'Sunset',     unlock: 20, aurora: true, stops: ['#ffd36b', '#ff7a59', '#c84dff', '#ffd36b'] },
   // Coil Rush Plus exclusives (only shown when the paywall is switched on)
   { id: 'midnight', name: 'Midnight', unlock: 1, plus: true, stops: ['#7cc4ff', '#5b5bff', '#b84dff'], sparkle: true },
   { id: 'molten',   name: 'Molten',   unlock: 1, plus: true, stops: ['#fff3a0', '#ff9a1f', '#e0204a'] },
@@ -18,11 +20,14 @@ export const POWER_INFO = {
   ghost:  { name: 'Ghost',  color: '#7af0cf', desc: 'Pass through your tail and rocks' },
   slow:   { name: 'Slow-mo', color: '#6cb8ff', desc: 'Time slows down' },
   magnet: { name: 'Magnet', color: '#c6a2ff', desc: 'Food drifts toward you' },
+  shield: { name: 'Shield', color: '#ffd36b', desc: 'Saves you from one crash' },
+  double: { name: 'Double', color: '#ff8fb0', desc: 'Every point counts twice' },
 };
 
 export const MODES = {
   endless: { name: 'Endless', ranked: true },
   daily:   { name: 'Daily Run', ranked: true },
+  blitz:   { name: 'Blitz', ranked: true },
   levels:  { name: 'Levels', ranked: false },
   zen:     { name: 'Zen', ranked: false },
 };
