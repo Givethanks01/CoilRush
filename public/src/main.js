@@ -1060,7 +1060,7 @@ async function openPlayer(name) {
     const me = online.auth && online.auth.user;
     $('pmActions').hidden = !((online.hasChallenges || online.friends) && (!me || me.id !== p.id));
     $('pmChallenge').onclick = () => { closeModal(); openChallengeForm(p.name); };
-    $('pmMessage').hidden = !online.hasChat;
+    $('pmMessage').hidden = !online.hasChat || (online.friends && p.friend !== 'friends');   // messages are friends-only
     $('pmMessage').onclick = () => { closeModal(); openChat(p.name); };
     const fb = $('pmFriend'), fs = p.friend;
     fb.hidden = !online.friends || !me || !fs || me.id === p.id;
@@ -1648,7 +1648,7 @@ async function refreshInbox() {
   }
   chatLastNotified = Math.max(chatLastNotified, ...data.conversations.map(c => (c.last ? c.last.at : 0)));
   const list = $('chatList'); if (list.hidden) return;
-  if (!data.conversations.length) { list.replaceChildren(el('li', 'empty', 'No messages yet. Type a username above, or tap Message on any player profile.')); return; }
+  if (!data.conversations.length) { list.replaceChildren(el('li', 'empty', 'No messages yet. Messages are for friends only: add friends from the Friends tab, then tap Message.')); return; }
   list.replaceChildren(...data.conversations.map(c => {
     const li = el('li', c.unread ? 'unread' : ''), b = el('button'), img = el('img'); img.alt = ''; img.src = avatarFor(c.with.name);
     const main = el('span', 'cl-main'), nm = el('span', 'cl-name', c.with.name);
@@ -1667,7 +1667,9 @@ $('chatNewForm').addEventListener('submit', e => {
   $('chatNewName').value = ''; openThread(n);
 });
 
+let chatFriends = true;   // messages are friends-only; the server says whether this pair are friends
 async function openThread(name) {
+  chatFriends = true;
   chatWith = name; chatMsgs = []; chatSince = 0; chatSeenAt = 0;
   $('chatInboxView').hidden = true; $('chatThreadView').hidden = false; $('chatMenu').hidden = true;
   $('chatName').textContent = name; $('chatAva').src = avatarFor(name); $('chatSub').textContent = 'Loading…';
@@ -1696,6 +1698,7 @@ function applyThread(t) {
   if (chatMsgs.length) chatSince = Math.max(chatSince, ...chatMsgs.filter(m => !m.pending).map(m => m.at));
   chatSeenAt = t.otherSeenAt || chatSeenAt;
   chatBlockedState = t.blocked || chatBlockedState;
+  chatFriends = t.friends !== false;
   renderMsgs();
 }
 async function pollThread() {
@@ -1707,7 +1710,7 @@ async function pollThread() {
 function renderMsgs() {
   const box = $('chatMsgs'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60, me = myId();
   const nodes = []; let prev = 0;
-  if (!chatMsgs.length) nodes.push(el('p', 'msg-hint', `Say hi to ${chatWith}! Messages are visible only to the two of you.`));
+  if (!chatMsgs.length && chatFriends) nodes.push(el('p', 'msg-hint', `Say hi to ${chatWith}! Messages are visible only to the two of you.`));
   for (const m of chatMsgs) {
     if (m.at - prev > 5 * 60e3) nodes.push(el('div', 'msg-time', clock(m.at)));
     prev = m.at;
@@ -1720,10 +1723,31 @@ function renderMsgs() {
   if (chatMsgs.some(m => m.failed)) nodes.push(el('div', 'msg-seen', 'Not sent. Tap the message to retry.'));
   box.replaceChildren(...nodes);
   if (atBottom || chatMsgs[chatMsgs.length - 1]?.from === me) box.scrollTop = box.scrollHeight;
-  const { byMe, byThem } = chatBlockedState;
-  $('chatBlocked').hidden = !(byMe || byThem);
+  const { byMe, byThem } = chatBlockedState, locked = byMe || byThem || !chatFriends;
+  $('chatBlocked').hidden = !locked;
   $('chatBlocked').textContent = byMe ? `You blocked ${chatWith}. Unblock them from the ⋯ menu to chat.` : byThem ? "You can't message this player." : '';
-  $('chatForm').hidden = byMe || byThem; $('chatQuick').hidden = byMe || byThem;
+  if (!byMe && !byThem && !chatFriends) {
+    const name = chatWith, fd = frData || { incoming: [], outgoing: [] }, low = name.toLowerCase();
+    const incoming = fd.incoming.some(r => r.name.toLowerCase() === low), outgoing = fd.outgoing.some(r => r.name.toLowerCase() === low);
+    const box = $('chatBlocked');
+    box.append(el('span', null, incoming ? `${name} wants to be friends. Accept to start chatting.` : outgoing ? `Friend request sent. You can chat once ${name} accepts.` : `Messages are for friends only. Add ${name} as a friend to chat. You can still challenge them.`));
+    const row = el('span', 'chat-lock-btns');
+    if (!outgoing) {
+      const fb = el('button', 'btn primary small', incoming ? 'Accept friend' : 'Add friend');
+      fb.onclick = async () => {
+        fb.disabled = true;
+        try {
+          const r = incoming ? await online.friends.accept(name) : await online.friends.request(name);
+          toast(r.status === 'friends' ? `You and ${name} are now friends` : `Friend request sent to ${name}`, 'mint');
+          await refreshFriends(); chatFriends = r.status === 'friends'; renderMsgs();
+        } catch (e) { toast(e.message || 'That did not work.'); fb.disabled = false; }
+      };
+      row.append(fb);
+    }
+    const cb = el('button', 'btn small', '⚔️ Challenge'); cb.onclick = () => { closeModal(); openChallengeForm(name); };
+    row.append(cb); box.append(row);
+  }
+  $('chatForm').hidden = locked; $('chatQuick').hidden = locked;
   $('chatBlock').textContent = byMe ? 'Unblock' : 'Block';
 }
 async function sendChat(text) {
@@ -1890,7 +1914,7 @@ function renderFriends() {
   if (!friends.length) box.append(el('p', 'ch-empty', 'No friends yet. Add someone by username above, or tap a player on the leaderboard and choose Add friend.'));
   else {
     const ol = el('ol', 'fr-list');
-    ol.append(...friends.map(f => frRow(f, [['Race', 'primary', () => openChallengeForm(f.name)]],
+    ol.append(...friends.map(f => frRow(f, [['Message', '', () => openChat(f.name)], ['Race', 'primary', () => openChallengeForm(f.name)]],
       `${seenText(f)} · Best ${f.endless.toLocaleString()}${f.blitz ? ' · Blitz ' + f.blitz.toLocaleString() : ''}`)));
     box.append(ol);
   }

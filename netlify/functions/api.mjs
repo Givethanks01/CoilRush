@@ -806,6 +806,11 @@ async function userByName(name) {
   const u = await store('users').get('name/' + String(name).toLowerCase(), { type: 'json' });
   return u ? { id: u.id, name: u.name } : null;
 }
+// Messages are friends-only (challenges stay open to everyone).
+async function areFriends(a, b) {
+  const f = await store('social').get('f/' + a, { type: 'json' }).catch(() => null);
+  return !!(f && f.friends && f.friends[b]);
+}
 async function blockedBy(userId) { return (await store('chat').get('block/' + userId, { type: 'json' })) || []; }
 
 async function chatSend(req) {
@@ -821,6 +826,7 @@ async function chatSend(req) {
   const [theirBlocks, myBlocks] = await Promise.all([blockedBy(to.id), blockedBy(s.id)]);
   if (myBlocks.includes(to.id)) return fail(403, `You blocked ${to.name}. Unblock them to send messages.`);
   if (theirBlocks.includes(s.id)) return fail(403, "You can't message this player.");
+  if (!(await areFriends(s.id, to.id))) return fail(403, `You can only message friends. Add ${to.name} as a friend first.`);
   const cid = convId(s.id, to.id), now = Date.now();
   const msg = { id: randomBytes(6).toString('base64url'), from: s.id, text, at: now };
   let limited = null;
@@ -853,9 +859,9 @@ async function chatThread(req, url) {
   if (!other) return fail(404, 'No player with that name.');
   const cid = convId(s.id, other.id), since = Number(url.searchParams.get('since')) || 0, now = Date.now();
   const chat = store('chat');
-  const [conv, mine, theirs, myBlocks, theirBlocks] = await Promise.all([
+  const [conv, mine, theirs, myBlocks, theirBlocks, friends] = await Promise.all([
     chat.get('t/' + cid, { type: 'json' }), chat.get('inbox/' + s.id, { type: 'json' }), chat.get('inbox/' + other.id, { type: 'json' }),
-    blockedBy(s.id), blockedBy(other.id),
+    blockedBy(s.id), blockedBy(other.id), areFriends(s.id, other.id),
   ]);
   const all = (conv && conv.m) || [];
   const messages = since ? all.filter(m => m.at > since) : all.slice(-60);
@@ -864,7 +870,7 @@ async function chatThread(req, url) {
     await mutate('chat', 'inbox/' + s.id, ib => (ib[cid] ? { ...ib, [cid]: { ...ib[cid], unread: 0, seenAt: now } } : undefined), {});
   else if (!e && all.length) await mutate('chat', 'inbox/' + s.id, ib => ({ ...ib, [cid]: { with: other, unread: 0, seenAt: now, updatedAt: all[all.length - 1].at, last: null } }), {});
   return json({ with: other, messages, otherSeenAt: ((theirs || {})[cid] || {}).seenAt || 0,
-    blocked: { byMe: myBlocks.includes(other.id), byThem: theirBlocks.includes(s.id) }, now });
+    blocked: { byMe: myBlocks.includes(other.id), byThem: theirBlocks.includes(s.id) }, friends, now });
 }
 
 async function chatInbox(req) {

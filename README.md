@@ -174,6 +174,8 @@ Tapping a notification opens the game on the Challenges tab.
 
 ## Messages (player chat)
 
+Messages are **friends-only** (since v0.12.1): both players must be friends before either can send a message. Challenges are open to everyone.
+
 Signed-in players can **message each other directly**.
 
 - **Where:** the chat button in the header (with an unread badge), **Message** on any player profile, Message on challenges, or a username typed into the inbox.
@@ -336,6 +338,7 @@ coil-rush/
 
 ## Changelog
 
+- **v0.12.1**: Messages are now friends-only. You can still challenge anyone, but you can only message players you're friends with. Chats with non-friends show an **Add friend** button instead of the message box, and old messages stay readable. The server enforces this too. The Message button appears on player cards only for friends, and each friend in the Friends tab has a Message button.
 - **v0.12.0** (new look):
   - Board: a soft glow in each mode's colour (Endless coral, Daily gold, Blitz blue, Levels violet, Zen mint), a dot grid, a vignette, and a frame that glows to match.
   - Snake: thicker, with an outline, drop shadow, glossy highlight and scale pattern. The head is bigger, with shine, rosy cheeks and eyes that follow the food.
