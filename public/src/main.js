@@ -83,6 +83,7 @@ function start(m, quick = false, level = curLevel, opts = {}) {
   const seed = opts.seed != null ? opts.seed : m === 'daily' ? hashStr('daily:' + dayKey()) : (Math.random() * 2 ** 32) >>> 0;
   if (m === 'levels') { curLevel = selLevel = level; game = new Game(m, seed, LEVELS[level - 1]); }
   else game = new Game(m, seed);
+  renderer.setTheme(m); $('boardWrap').dataset.mode = m;
   levelResult = null; runCross = {}; runProgress = null;
   acc = 0; runTime = 0; readyT = 0; readyDur = quick ? 520 : 1050; runMissions = []; xpBefore = profile.xp;
   renderer.parts = []; renderer.floats = [];

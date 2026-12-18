@@ -336,6 +336,12 @@ coil-rush/
 
 ## Changelog
 
+- **v0.12.0** (new look):
+  - Board: a soft glow in each mode's colour (Endless coral, Daily gold, Blitz blue, Levels violet, Zen mint), a dot grid, a vignette, and a frame that glows to match.
+  - Snake: thicker, with an outline, drop shadow, glossy highlight and scale pattern. The head is bigger, with shine, rosy cheeks and eyes that follow the food.
+  - Berries, plums and power-ups are bigger and cast shadows. Berries pop in when they spawn, and eating sends out a ripple. Rocks are 3D with cracks.
+  - Menu: colour-coded mode tiles with icons. On phones all five modes now fit on the board (Zen was cut off before).
+  - Glassier on-screen controls and a shimmering title.
 - **v0.11.0** (friends, clubs, new content):
   - **Friends:** requests, online and playing status, a Friends leaderboard, and an Add friend button on player cards.
   - **Clubs:** up to 30 players, weekly club points, top clubs and search, invite codes and links, a club chat wall, and owner tools.
